@@ -1,7 +1,7 @@
 from django.db import models
 from django.core.validators import MinLengthValidator
 
-from custom_types import QuestionType, QuestionSetVisibility
+from restapi.custom_types import QuestionType, QuestionSetVisibility
 
 # Create your models here.
 
