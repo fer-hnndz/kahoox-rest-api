@@ -11,25 +11,42 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
 from pathlib import Path
-from dotenv import load_dotenv
 import os
+
+from django.core.exceptions import ImproperlyConfigured
+from django.core.management.utils import get_random_secret_key
+from dotenv import load_dotenv
 
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
-DEBUG = os.getenv("DEBUG", "False").lower() in ("true", "1")
 
-if DEBUG:
-    load_dotenv()
+# DJANGO_ENV comes from outside the .env; production must set it explicitly.
+ENVIRONMENT = os.getenv("DJANGO_ENV", "dev")
 
+# Dev-only override; production relies on variables injected by the platform.
+if ENVIRONMENT != "prod":
+    load_dotenv(BASE_DIR / ".env")
+
+DEBUG = os.getenv("DEBUG", "true" if ENVIRONMENT == "dev" else "false").lower() in ("true", "1", "yes")
+
+ALLOWED_HOSTS = [host.strip() for host in os.getenv("ALLOWED_HOSTS", "").split(",") if host.strip()]
+if ENVIRONMENT == "dev" and not ALLOWED_HOSTS:
+    ALLOWED_HOSTS = ["localhost", "127.0.0.1", "[::1]"]
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = os.getenv("SECRET_KEY")
+SECRET_KEY = os.getenv("SECRET_KEY") or get_random_secret_key()
+
+if ENVIRONMENT == "prod":
+    if not os.getenv("SECRET_KEY"):
+        raise ImproperlyConfigured("SECRET_KEY is required when DJANGO_ENV=prod")
+    if not ALLOWED_HOSTS:
+        raise ImproperlyConfigured("ALLOWED_HOSTS is required when DJANGO_ENV=prod")
 
 
-ALLOWED_HOSTS = []
+AUTH_USER_MODEL = "restapi.User"
 
 
 # Application definition
