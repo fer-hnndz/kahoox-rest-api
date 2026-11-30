@@ -1,6 +1,7 @@
 from ninja import NinjaAPI
 from scalar_ninja import ScalarViewer
 
+from .routers.auth import auth_router
 from .routers.guest import guest_router
 from .routers.host import host_router
 
@@ -12,5 +13,6 @@ api = NinjaAPI(
     docs=ScalarViewer(),
 )
 
+api.add_router("/auth/", auth_router)
 api.add_router("/host/", host_router)
 api.add_router("/guest/", guest_router)

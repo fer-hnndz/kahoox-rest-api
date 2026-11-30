@@ -3,7 +3,7 @@ import json
 from django.test import RequestFactory, TestCase
 from django.utils import timezone
 
-from restapi.custom_types import GameStatus, QuestionType
+from restapi.custom_types import GameStatus, QuestionSetVisibility, QuestionType
 from restapi.guest_auth import (
     create_guest,
     participant_for_token,
@@ -260,3 +260,98 @@ class ApiTests(TestCase):
         )
 
         self.assertEqual(response.status_code, 401)
+
+
+    def test_discover_returns_only_public_question_sets(self):
+        public = QuestionSet.objects.create(
+            author=self.host,
+            title="Public quiz title",
+            visibility=QuestionSetVisibility.PUBLIC,
+        )
+        QuestionSet.objects.create(
+            author=self.host, title="Private quiz title"
+        )
+
+        response = self.client.get("/api/host/question-sets/discover")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([row["id"] for row in response.json()], [public.id])
+
+
+class AuthEndpointTests(TestCase):
+    def post_json(self, path, payload):
+        return self.client.post(
+            path, data=json.dumps(payload), content_type="application/json"
+        )
+
+    def test_csrf_endpoint_returns_token_and_sets_cookie(self):
+        response = self.client.get("/api/auth/csrf")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["csrfToken"])
+        self.assertIn("csrftoken", response.cookies)
+
+    def test_register_login_me_and_logout(self):
+        registered = self.post_json(
+            "/api/auth/register",
+            {
+                "username": "teacher_user_123",
+                "display_name": "Teacher User 123",
+                "password": "Sup3rSecret!2026",
+            },
+        )
+        self.assertEqual(registered.status_code, 200)
+        self.assertEqual(registered.json()["username"], "teacher_user_123")
+
+        me = self.client.get("/api/auth/me")
+        self.assertEqual(me.status_code, 200)
+        self.assertEqual(me.json()["display_name"], "Teacher User 123")
+
+        logged_out = self.client.post("/api/auth/logout")
+        self.assertEqual(logged_out.status_code, 200)
+        self.assertEqual(self.client.get("/api/auth/me").status_code, 401)
+
+        logged_in = self.post_json(
+            "/api/auth/login",
+            {"username": "teacher_user_123", "password": "Sup3rSecret!2026"},
+        )
+        self.assertEqual(logged_in.status_code, 200)
+        self.assertEqual(self.client.get("/api/auth/me").status_code, 200)
+
+    def test_login_with_wrong_password_is_rejected(self):
+        User.objects.create_user(
+            username="teacher_user_123",
+            display_name="Teacher User 123",
+            password="Sup3rSecret!2026",
+        )
+
+        response = self.post_json(
+            "/api/auth/login",
+            {"username": "teacher_user_123", "password": "wrong-password"},
+        )
+
+        self.assertEqual(response.status_code, 401)
+
+    def test_me_requires_authentication(self):
+        self.assertEqual(self.client.get("/api/auth/me").status_code, 401)
+
+    def test_duplicate_register_is_rejected(self):
+        payload = {
+            "username": "teacher_user_123",
+            "display_name": "Teacher User 123",
+            "password": "Sup3rSecret!2026",
+        }
+        self.assertEqual(self.post_json("/api/auth/register", payload).status_code, 200)
+        self.assertEqual(self.post_json("/api/auth/register", payload).status_code, 409)
+
+    def test_weak_password_is_rejected(self):
+        response = self.post_json(
+            "/api/auth/register",
+            {
+                "username": "teacher_user_123",
+                "display_name": "Teacher User 123",
+                "password": "123456789",
+            },
+        )
+
+        self.assertEqual(response.status_code, 422)

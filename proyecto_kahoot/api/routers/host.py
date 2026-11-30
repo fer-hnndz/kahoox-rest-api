@@ -36,11 +36,10 @@ def create_question_set(request, payload: QuestionSetIn):
 
 @host_router.get("/question-sets", response=list[QuestionSetOut])
 def list_question_sets(request: HttpRequest):
-    print("Filtering by", request.user)
     return QuestionSet.objects.filter(author=request.user)
 
 
-@host_router.get("/question-sets/discover", response=list[QuestionOut])
+@host_router.get("/question-sets/discover", response=list[QuestionSetOut])
 def list_public_question_sets(request: HttpRequest):
     return QuestionSet.objects.filter(visibility=QuestionSetVisibility.PUBLIC)
 

@@ -46,12 +46,32 @@ if ENVIRONMENT == "prod":
         raise ImproperlyConfigured("ALLOWED_HOSTS is required when DJANGO_ENV=prod")
 
 
+def _env_list(name, default=""):
+    return [item.strip() for item in os.getenv(name, default).split(",") if item.strip()]
+
+
+# Browser clients live on another origin in dev; prod must inject its own origins.
+_default_origin = "http://localhost:3000" if ENVIRONMENT == "dev" else ""
+
+CORS_ALLOWED_ORIGINS = _env_list("CORS_ALLOWED_ORIGINS", _default_origin)
+CORS_ALLOW_CREDENTIALS = True
+
+# Django rejects POSTs whose Origin is not trusted, even when CORS allows it.
+CSRF_TRUSTED_ORIGINS = _env_list("CSRF_TRUSTED_ORIGINS", _default_origin)
+CSRF_COOKIE_HTTPONLY = True
+CSRF_COOKIE_SAMESITE = "Lax"
+CSRF_COOKIE_SECURE = ENVIRONMENT == "prod"
+SESSION_COOKIE_SAMESITE = "Lax"
+SESSION_COOKIE_SECURE = ENVIRONMENT == "prod"
+
+
 AUTH_USER_MODEL = "restapi.User"
 
 
 # Application definition
 
 INSTALLED_APPS = [
+    "corsheaders",
     "django.contrib.admin",
     "django.contrib.auth",
     "django.contrib.contenttypes",
@@ -63,6 +83,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "corsheaders.middleware.CorsMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
