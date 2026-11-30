@@ -25,6 +25,6 @@ def participant_for_token(game, raw_token):
 def participant_from_request(game, request):
     """Resolve the guest from the Authorization header, never from the body."""
     scheme, _, raw_token = request.headers.get("Authorization", "").partition(" ")
-    if scheme != "Guest":
+    if scheme.lower() != "bearer":
         raise GameParticipant.DoesNotExist
     return participant_for_token(game, raw_token)

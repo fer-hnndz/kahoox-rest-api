@@ -1,12 +1,22 @@
-from django.test import RequestFactory, TestCase
+import json
 
-from restapi.custom_types import QuestionType
+from django.test import RequestFactory, TestCase
+from django.utils import timezone
+
+from restapi.custom_types import GameStatus, QuestionType
 from restapi.guest_auth import (
     create_guest,
     participant_for_token,
     participant_from_request,
 )
-from restapi.models import Game, GameParticipant, Question, QuestionSet, User
+from restapi.models import (
+    Game,
+    GameParticipant,
+    Question,
+    QuestionOption,
+    QuestionSet,
+    User,
+)
 
 
 class GuestAuthTests(TestCase):
@@ -46,16 +56,16 @@ class GuestAuthTests(TestCase):
         with self.assertRaises(GameParticipant.DoesNotExist):
             participant_for_token(self.game, "not-a-real-token")
 
-    def test_identity_comes_from_header_not_body(self):
+    def test_identity_comes_from_bearer_header_not_body(self):
         guest, token = create_guest(self.game, "guest one")
         request = RequestFactory().get(
-            "/", HTTP_AUTHORIZATION=f"Guest {token}"
+            "/", HTTP_AUTHORIZATION=f"Bearer {token}"
         )
 
         self.assertEqual(participant_from_request(self.game, request).pk, guest.pk)
 
         wrong_scheme = RequestFactory().get(
-            "/", HTTP_AUTHORIZATION=f"Bearer {token}"
+            "/", HTTP_AUTHORIZATION=f"Guest {token}"
         )
         with self.assertRaises(GameParticipant.DoesNotExist):
             participant_from_request(self.game, wrong_scheme)
@@ -79,3 +89,174 @@ class ModelDefaultsTests(TestCase):
         self.assertIsNotNone(question.updated_at)
         self.assertEqual(question.question_type, QuestionType.SINGLE_CHOICE)
         self.assertEqual(question.question_type, 1)
+
+
+class ApiTests(TestCase):
+    def setUp(self):
+        self.host = User.objects.create_user(
+            username="host_user_123",
+            password="password123",
+            display_name="Host User 123",
+        )
+        self.client.force_login(self.host)
+
+    def post_json(self, path, payload=None, **extra):
+        return self.client.post(
+            path,
+            data=json.dumps(payload or {}),
+            content_type="application/json",
+            **extra,
+        )
+
+    def test_openapi_schema_and_scalar_docs_are_served(self):
+        schema_response = self.client.get("/api/openapi.json")
+
+        self.assertEqual(schema_response.status_code, 200)
+        schema = schema_response.json()
+        self.assertTrue(
+            any("question-sets" in path for path in schema["paths"])
+        )
+        self.assertEqual(self.client.get("/api/docs").status_code, 200)
+
+    def test_host_can_build_quiz_and_start_game(self):
+        created = self.post_json(
+            "/api/host/question-sets",
+            {"title": "General knowledge quiz"},
+        )
+        self.assertEqual(created.status_code, 200)
+        set_id = created.json()["id"]
+
+        added = self.post_json(
+            f"/api/host/question-sets/{set_id}/questions",
+            {
+                "text": "What is 2 + 2?",
+                "options": [
+                    {"label": "4", "is_correct": True},
+                    {"label": "5", "is_correct": False},
+                ],
+            },
+        )
+        self.assertEqual(added.status_code, 200)
+        self.assertEqual(len(added.json()["options"]), 2)
+
+        game_response = self.client.post(f"/api/host/games?set_id={set_id}")
+        self.assertEqual(game_response.status_code, 200)
+        code = game_response.json()["code"]
+
+        started = self.client.post(f"/api/host/games/{code}/start")
+        self.assertEqual(started.status_code, 200)
+        self.assertEqual(started.json()["status"], GameStatus.RUNNING)
+        self.assertEqual(len(started.json()["question_order"]), 1)
+
+    def test_guest_can_join_answer_and_read_leaderboard(self):
+        question_set = QuestionSet.objects.create(
+            author=self.host, title="A long enough title"
+        )
+        question = Question.objects.create(
+            question_set=question_set, idx=0, text="What is 2 + 2?"
+        )
+        correct = QuestionOption.objects.create(
+            question=question, idx=0, label="4", is_correct=True
+        )
+        wrong = QuestionOption.objects.create(
+            question=question, idx=1, label="5", is_correct=False
+        )
+        game = Game.objects.create(
+            code="ABC123",
+            host=self.host,
+            question_set=question_set,
+        )
+
+        joined = self.post_json(
+            "/api/guest/games/ABC123/join", {"nickname": "guest one"}
+        )
+        self.assertEqual(joined.status_code, 200)
+        token = joined.json()["token"]
+        headers = {"HTTP_AUTHORIZATION": f"Bearer {token}"}
+
+        game.status = GameStatus.RUNNING
+        game.started_at = timezone.now()
+        game.question_order = [question.id]
+        game.save(update_fields=["status", "started_at", "question_order"])
+
+        answered = self.post_json(
+            "/api/guest/games/ABC123/answers",
+            {
+                "question_id": question.id,
+                "option_ids": [correct.id],
+                "elapsed_ms": 1000,
+            },
+            **headers,
+        )
+        self.assertEqual(answered.status_code, 200)
+        self.assertTrue(answered.json()["is_correct"])
+        self.assertGreater(answered.json()["points_awarded"], 0)
+
+        state = self.client.get("/api/guest/games/ABC123/state", **headers)
+        self.assertEqual(state.status_code, 200)
+        self.assertEqual(state.json()["answered_count"], 1)
+
+        leaderboard = self.client.get(
+            "/api/guest/games/ABC123/leaderboard", **headers
+        )
+        self.assertEqual(leaderboard.status_code, 200)
+        self.assertEqual(leaderboard.json()[0]["nickname"], "guest one")
+
+        repeated = self.post_json(
+            "/api/guest/games/ABC123/answers",
+            {
+                "question_id": question.id,
+                "option_ids": [wrong.id],
+                "elapsed_ms": 1000,
+            },
+            **headers,
+        )
+        self.assertEqual(repeated.status_code, 200)
+        self.assertEqual(
+            repeated.json()["points_awarded"],
+            answered.json()["points_awarded"],
+        )
+        self.assertEqual(game.participants.get().answers.count(), 1)
+
+    def test_guest_token_cannot_be_used_in_another_game(self):
+        question_set = QuestionSet.objects.create(
+            author=self.host, title="A long enough title"
+        )
+        game = Game.objects.create(
+            code="ABC123",
+            host=self.host,
+            question_set=question_set,
+            status=GameStatus.RUNNING,
+            started_at=timezone.now(),
+        )
+        other_game = Game.objects.create(
+            code="XYZ789",
+            host=self.host,
+            question_set=question_set,
+            status=GameStatus.RUNNING,
+            started_at=timezone.now(),
+        )
+        _, token = create_guest(game, "guest one")
+
+        response = self.client.post(
+            "/api/guest/games/XYZ789/answers",
+            data=json.dumps(
+                {"question_id": 1, "option_ids": [1], "elapsed_ms": 0}
+            ),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {token}",
+        )
+
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(other_game.participants.count(), 0)
+
+    def test_guest_answer_requires_token(self):
+        response = self.client.post(
+            "/api/guest/games/ABC123/answers",
+            data=json.dumps(
+                {"question_id": 1, "option_ids": [1], "elapsed_ms": 0}
+            ),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 401)
