@@ -5,8 +5,9 @@ from django.utils import timezone
 from ninja import Router
 from ninja.errors import HttpError
 from ninja.security import django_auth
+from django.http import HttpRequest
 
-from restapi.custom_types import GameStatus
+from restapi.custom_types import GameStatus, QuestionSetVisibility
 from restapi.models import Game, Question, QuestionOption, QuestionSet
 
 from ..schemas import (
@@ -25,7 +26,6 @@ from ..services import (
     serialize_question,
 )
 
-
 host_router = Router(auth=django_auth, tags=["host"])
 
 
@@ -35,8 +35,14 @@ def create_question_set(request, payload: QuestionSetIn):
 
 
 @host_router.get("/question-sets", response=list[QuestionSetOut])
-def list_question_sets(request):
+def list_question_sets(request: HttpRequest):
+    print("Filtering by", request.user)
     return QuestionSet.objects.filter(author=request.user)
+
+
+@host_router.get("/question-sets/discover", response=list[QuestionOut])
+def list_public_question_sets(request: HttpRequest):
+    return QuestionSet.objects.filter(visibility=QuestionSetVisibility.PUBLIC)
 
 
 @host_router.get("/question-sets/{set_id}", response=QuestionSetDetailOut)
