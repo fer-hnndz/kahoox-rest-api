@@ -504,6 +504,174 @@ class QuizEditorTests(TestCase):
         self.assertEqual(response.status_code, 409)
 
 
+class HostGameStatsTests(TestCase):
+    def setUp(self):
+        self.host = User.objects.create_user(
+            username="host_user_123",
+            password="password123",
+            display_name="Host User 123",
+        )
+        self.host_token = create_host_token(self.host)
+        self.question_set = QuestionSet.objects.create(
+            author=self.host, title="Stats quiz title"
+        )
+        self.q1, self.q1_correct, self.q1_wrong = self.make_question(
+            0, "First stats question?"
+        )
+        self.q2, self.q2_correct, self.q2_wrong = self.make_question(
+            1, "Second stats question?"
+        )
+        self.game = Game.objects.create(
+            code="STAT01",
+            host=self.host,
+            question_set=self.question_set,
+            status=GameStatus.FINISHED,
+            started_at=timezone.now() - timedelta(minutes=10),
+            finished_at=timezone.now(),
+            question_order=[self.q1.id, self.q2.id],
+        )
+        self.p1 = GameParticipant.objects.create(
+            game=self.game,
+            nickname="Ana",
+            token_hash="hash-ana",
+            score=100,
+            streak=1,
+        )
+        self.p2 = GameParticipant.objects.create(
+            game=self.game,
+            nickname="Beto",
+            token_hash="hash-beto",
+            score=200,
+            streak=2,
+        )
+        self.answer(self.p1, self.q1, [self.q1_correct.id], True, 100)
+        self.answer(self.p1, self.q2, [self.q2_wrong.id], False, 0)
+        self.answer(self.p2, self.q1, [self.q1_correct.id], True, 100)
+        self.answer(self.p2, self.q2, [self.q2_correct.id], True, 100)
+
+    def make_question(self, idx, text):
+        question = Question.objects.create(
+            question_set=self.question_set, idx=idx, text=text
+        )
+        correct = QuestionOption.objects.create(
+            question=question, idx=0, label="Correct", is_correct=True
+        )
+        wrong = QuestionOption.objects.create(
+            question=question, idx=1, label="Wrong", is_correct=False
+        )
+        return question, correct, wrong
+
+    def answer(self, participant, question, options, is_correct, points):
+        answer = GameAnswer.objects.create(
+            participant=participant,
+            question=question,
+            elapsed_ms=1000,
+            is_correct=is_correct,
+            points_awarded=points,
+            streak_after=participant.streak,
+        )
+        answer.selected_options.set(options)
+
+    def headers(self):
+        return {"HTTP_AUTHORIZATION": f"Bearer {self.host_token}"}
+
+    def test_list_games_with_filters_and_pagination(self):
+        response = self.client.get(
+            "/api/host/games?status=2&page=1&page_size=1", **self.headers()
+        )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["total"], 1)
+        self.assertEqual(len(body["items"]), 1)
+        self.assertEqual(body["items"][0]["code"], "STAT01")
+        self.assertEqual(body["items"][0]["question_count"], 2)
+        self.assertEqual(body["items"][0]["participant_count"], 2)
+
+    def test_participants_rank_and_leaderboard_pagination(self):
+        participants = self.client.get(
+            f"/api/host/games/{self.game.code}/participants", **self.headers()
+        )
+        self.assertEqual(participants.status_code, 200)
+        self.assertEqual(participants.json()[0]["nickname"], "Beto")
+        self.assertEqual(participants.json()[0]["rank"], 1)
+        self.assertEqual(participants.json()[0]["accuracy"], 1.0)
+
+        leaderboard = self.client.get(
+            f"/api/host/games/{self.game.code}/leaderboard?page=1&page_size=1",
+            **self.headers(),
+        )
+        self.assertEqual(leaderboard.status_code, 200)
+        self.assertEqual(leaderboard.json()["total"], 2)
+        self.assertEqual(len(leaderboard.json()["items"]), 1)
+
+    def test_question_results(self):
+        response = self.client.get(
+            f"/api/host/games/{self.game.code}/questions/{self.q1.id}/results",
+            **self.headers(),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["total_answers"], 2)
+        self.assertEqual(body["correct_count"], 2)
+        self.assertEqual(body["accuracy"], 1.0)
+        self.assertEqual(
+            {option["option_id"]: option["count"] for option in body["options"]},
+            {self.q1_correct.id: 2, self.q1_wrong.id: 0},
+        )
+
+    def test_game_results(self):
+        response = self.client.get(
+            f"/api/host/games/{self.game.code}/results", **self.headers()
+        )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["participant_count"], 2)
+        self.assertEqual(body["question_count"], 2)
+        self.assertEqual(body["total_answers"], 4)
+        self.assertEqual(body["accuracy"], 0.75)
+        self.assertEqual(body["leaderboard"][0]["nickname"], "Beto")
+
+    def test_close_lobby_game(self):
+        game = Game.objects.create(
+            code="LOBBY1", host=self.host, question_set=self.question_set
+        )
+
+        response = self.client.post(
+            f"/api/host/games/{game.code}/close", **self.headers()
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], GameStatus.FINISHED)
+
+    def test_cannot_close_finished_game(self):
+        response = self.client.post(
+            f"/api/host/games/{self.game.code}/close", **self.headers()
+        )
+
+        self.assertEqual(response.status_code, 409)
+
+    def test_delete_game(self):
+        response = self.client.delete(
+            f"/api/host/games/{self.game.code}", **self.headers()
+        )
+
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(Game.objects.filter(code=self.game.code).exists())
+
+    def test_export_csv(self):
+        response = self.client.get(
+            f"/api/host/games/{self.game.code}/export.csv", **self.headers()
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "text/csv")
+        self.assertIn("attachment;", response["Content-Disposition"])
+        self.assertIn(b"Beto", response.content)
+
+
 class AuthEndpointTests(TestCase):
     def post_json(self, path, payload):
         return self.client.post(

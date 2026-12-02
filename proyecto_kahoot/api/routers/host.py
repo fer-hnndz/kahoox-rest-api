@@ -1,36 +1,50 @@
 import secrets
 
+from django.db.models import Count
 from django.http import HttpRequest, HttpResponse
+from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from ninja import Router
 from ninja.errors import HttpError
 
 from restapi.custom_types import GameStatus, QuestionSetVisibility
-from restapi.models import Game, QuestionSet
+from restapi.models import Game, Question, QuestionSet
 
 from ..authentication import HostTokenAuth
 from ..schemas import (
+    GameLeaderboardOut,
     GameOut,
+    GamePage,
+    GameResultsOut,
+    HostParticipantRow,
     QuestionBulkIn,
     QuestionIn,
     QuestionOrderIn,
     QuestionOut,
+    QuestionResultOut,
     QuestionSetDetailOut,
     QuestionSetIn,
     QuestionSetOut,
     QuestionSetUpdateIn,
 )
 from ..services import (
+    build_leaderboard,
     bulk_replace_questions,
     create_question,
     delete_question,
     duplicate_question,
     duplicate_question_set,
     ensure_questions_editable,
+    export_game_csv,
+    game_list_row,
+    game_results,
     generate_game_code,
     owned_game,
     owned_question,
     owned_question_set,
+    paginate_list,
+    paginate_queryset,
+    question_result,
     reindex_questions,
     serialize_question,
     serialize_question_set_detail,
@@ -165,6 +179,110 @@ def unpublish_question_set(request, set_id: int):
     question_set.visibility = QuestionSetVisibility.DRAFT
     question_set.save(update_fields=["visibility"])
     return question_set
+
+
+@host_router.get("/games", response=GamePage)
+def list_games(
+    request,
+    status: int | None = None,
+    set_id: int | None = None,
+    page: int = 1,
+    page_size: int = 20,
+):
+    games = (
+        Game.objects.filter(host=request.user)
+        .select_related("question_set")
+        .annotate(
+            question_count=Count("question_set__questions", distinct=True),
+            participant_count=Count("participants", distinct=True),
+        )
+    )
+    if status is not None:
+        games = games.filter(status=status)
+    if set_id is not None:
+        games = games.filter(question_set_id=set_id)
+
+    items, total, page, page_size = paginate_queryset(games, page, page_size)
+    return {
+        "items": [game_list_row(game) for game in items],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+    }
+
+
+@host_router.get(
+    "/games/{game_code}/participants", response=list[HostParticipantRow]
+)
+def list_game_participants(request, game_code: str):
+    return build_leaderboard(owned_game(request, game_code))
+
+
+@host_router.get(
+    "/games/{game_code}/leaderboard", response=GameLeaderboardOut
+)
+def host_leaderboard(
+    request, game_code: str, page: int = 1, page_size: int = 20
+):
+    game = owned_game(request, game_code)
+    items, total, page, page_size = paginate_list(
+        build_leaderboard(game), page, page_size
+    )
+    return {
+        "items": items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+    }
+
+
+@host_router.get(
+    "/games/{game_code}/questions/{question_id}/results",
+    response=QuestionResultOut,
+)
+def host_question_results(request, game_code: str, question_id: int):
+    game = owned_game(request, game_code)
+    if game.question_order and question_id not in game.question_order:
+        raise HttpError(404, "Question is not part of this game")
+    question = get_object_or_404(
+        Question, pk=question_id, question_set=game.question_set
+    )
+    return question_result(game, question)
+
+
+@host_router.get("/games/{game_code}/results", response=GameResultsOut)
+def host_game_results(request, game_code: str):
+    return game_results(owned_game(request, game_code))
+
+
+@host_router.post("/games/{game_code}/close", response=GameOut)
+def close_game(request, game_code: str):
+    game = owned_game(request, game_code)
+    if game.status == GameStatus.FINISHED:
+        raise HttpError(409, "Game is already finished")
+
+    game.status = GameStatus.FINISHED
+    game.finished_at = timezone.now()
+    game.save(update_fields=["status", "finished_at"])
+    return game
+
+
+@host_router.delete("/games/{game_code}")
+def delete_game(request, game_code: str):
+    owned_game(request, game_code).delete()
+    return HttpResponse(status=204)
+
+
+@host_router.get("/games/{game_code}/export.csv")
+def export_game_results(request, game_code: str):
+    game = owned_game(request, game_code)
+    response = HttpResponse(
+        export_game_csv(game), content_type="text/csv"
+    )
+    response["Content-Disposition"] = (
+        f'attachment; filename="game-{game.code}.csv"'
+    )
+    return response
 
 
 @host_router.post("/games", response=GameOut)

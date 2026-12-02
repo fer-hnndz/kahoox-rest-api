@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from ninja import ModelSchema, Schema
 
 from restapi.models import Game
@@ -24,3 +26,66 @@ class GameStateOut(Schema):
     answered_count: int
     score: int
     streak: int
+
+
+class GameListRow(Schema):
+    code: str
+    status: int
+    question_set_id: int
+    question_set_title: str
+    question_count: int
+    participant_count: int
+    started_at: datetime | None
+    finished_at: datetime | None
+
+
+class GamePage(Schema):
+    items: list[GameListRow]
+    total: int
+    page: int
+    page_size: int
+
+
+class HostParticipantRow(Schema):
+    id: int
+    nickname: str
+    score: int
+    streak: int
+    rank: int
+    answered_count: int
+    accuracy: float
+
+
+class GameLeaderboardOut(Schema):
+    items: list[HostParticipantRow]
+    total: int
+    page: int
+    page_size: int
+
+
+class OptionResultOut(Schema):
+    option_id: int
+    label: str
+    count: int
+    is_correct: bool
+
+
+class QuestionResultOut(Schema):
+    question_id: int
+    text: str
+    total_answers: int
+    correct_count: int
+    accuracy: float
+    average_elapsed_ms: float
+    options: list[OptionResultOut]
+
+
+class GameResultsOut(Schema):
+    game_code: str
+    question_set_title: str
+    participant_count: int
+    question_count: int
+    total_answers: int
+    accuracy: float
+    leaderboard: list[HostParticipantRow]
+    questions: list[QuestionResultOut]

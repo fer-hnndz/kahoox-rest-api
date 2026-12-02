@@ -7,7 +7,17 @@ from .auth import (
     UserOut,
     UserUpdateIn,
 )
-from .games import GameOut, GameStateOut
+from .games import (
+    GameLeaderboardOut,
+    GameListRow,
+    GameOut,
+    GamePage,
+    GameResultsOut,
+    GameStateOut,
+    HostParticipantRow,
+    OptionResultOut,
+    QuestionResultOut,
+)
 from .guests import AnswerIn, AnswerOut, JoinIn, JoinOut, LeaderboardRow
 from .question_sets import (
     OptionIn,
@@ -32,8 +42,15 @@ __all__ = [
     "UserUpdateIn",
     "AnswerIn",
     "AnswerOut",
+    "GameLeaderboardOut",
+    "GameListRow",
     "GameOut",
+    "GamePage",
+    "GameResultsOut",
     "GameStateOut",
+    "HostParticipantRow",
+    "OptionResultOut",
+    "QuestionResultOut",
     "JoinIn",
     "JoinOut",
     "LeaderboardRow",
