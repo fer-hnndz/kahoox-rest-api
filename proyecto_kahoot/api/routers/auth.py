@@ -8,7 +8,15 @@ from restapi.host_auth import create_host_token
 from restapi.models import User
 
 from ..authentication import HostTokenAuth
-from ..schemas import AuthOut, LoginIn, OkOut, RegisterIn, UserOut
+from ..schemas import (
+    AuthOut,
+    ChangePasswordIn,
+    LoginIn,
+    OkOut,
+    RegisterIn,
+    UserOut,
+    UserUpdateIn,
+)
 
 
 auth_router = Router(tags=["auth"])
@@ -53,3 +61,36 @@ def logout(request):
 @auth_router.get("/me", response=UserOut, auth=HostTokenAuth())
 def me(request):
     return UserOut.from_orm(request.user)
+
+
+@auth_router.patch("/me", response=UserOut, auth=HostTokenAuth())
+def update_me(request, payload: UserUpdateIn):
+    user = request.user
+    data = payload.model_dump(exclude_unset=True)
+
+    new_username = data.get("username")
+    if new_username and new_username != user.username:
+        if User.objects.filter(username=new_username).exists():
+            raise HttpError(409, "Username already taken")
+
+    for field, value in data.items():
+        setattr(user, field, value)
+    user.save()
+    return UserOut.from_orm(user)
+
+
+@auth_router.post("/change-password", response=OkOut, auth=HostTokenAuth())
+def change_password(request, payload: ChangePasswordIn):
+    user = request.user
+    if not user.check_password(payload.current_password):
+        raise HttpError(401, "Current password is incorrect")
+
+    candidate = User(username=user.username, display_name=user.display_name)
+    try:
+        validate_password(payload.new_password, user=candidate)
+    except ValidationError as exc:
+        raise HttpError(422, "; ".join(exc.messages))
+
+    user.set_password(payload.new_password)
+    user.save(update_fields=["password"])
+    return {"ok": True}

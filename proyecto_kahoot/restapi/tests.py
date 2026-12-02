@@ -444,3 +444,95 @@ class AuthEndpointTests(TestCase):
         host_token = HostToken.objects.get(user=user)
 
         self.assertNotEqual(host_token.token_hash, token)
+
+    def test_update_me_changes_profile(self):
+        user = User.objects.create_user(
+            username="teacher_user_123",
+            display_name="Teacher User 123",
+            password="Sup3rSecret!2026",
+        )
+        token = create_host_token(user)
+
+        response = self.client.patch(
+            "/api/auth/me",
+            data=json.dumps(
+                {
+                    "username": "teacher_updated",
+                    "display_name": "Teacher Updated",
+                }
+            ),
+            content_type="application/json",
+            **self.bearer(token),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["username"], "teacher_updated")
+        self.assertEqual(response.json()["display_name"], "Teacher Updated")
+
+    def test_update_me_rejects_duplicate_username(self):
+        User.objects.create_user(
+            username="taken_user",
+            display_name="Taken User 123",
+            password="Sup3rSecret!2026",
+        )
+        user = User.objects.create_user(
+            username="teacher_user_123",
+            display_name="Teacher User 123",
+            password="Sup3rSecret!2026",
+        )
+        token = create_host_token(user)
+
+        response = self.client.patch(
+            "/api/auth/me",
+            data=json.dumps({"username": "taken_user"}),
+            content_type="application/json",
+            **self.bearer(token),
+        )
+
+        self.assertEqual(response.status_code, 409)
+
+    def test_change_password(self):
+        user = User.objects.create_user(
+            username="teacher_user_123",
+            display_name="Teacher User 123",
+            password="Sup3rSecret!2026",
+        )
+        token = create_host_token(user)
+
+        response = self.client.post(
+            "/api/auth/change-password",
+            data=json.dumps(
+                {
+                    "current_password": "Sup3rSecret!2026",
+                    "new_password": "N3wSecret!2026",
+                }
+            ),
+            content_type="application/json",
+            **self.bearer(token),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        user.refresh_from_db()
+        self.assertTrue(user.check_password("N3wSecret!2026"))
+
+    def test_change_password_rejects_wrong_current_password(self):
+        user = User.objects.create_user(
+            username="teacher_user_123",
+            display_name="Teacher User 123",
+            password="Sup3rSecret!2026",
+        )
+        token = create_host_token(user)
+
+        response = self.client.post(
+            "/api/auth/change-password",
+            data=json.dumps(
+                {
+                    "current_password": "wrong-password",
+                    "new_password": "N3wSecret!2026",
+                }
+            ),
+            content_type="application/json",
+            **self.bearer(token),
+        )
+
+        self.assertEqual(response.status_code, 401)

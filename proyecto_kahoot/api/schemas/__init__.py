@@ -1,4 +1,12 @@
-from .auth import AuthOut, LoginIn, OkOut, RegisterIn, UserOut
+from .auth import (
+    AuthOut,
+    ChangePasswordIn,
+    LoginIn,
+    OkOut,
+    RegisterIn,
+    UserOut,
+    UserUpdateIn,
+)
 from .games import GameOut, GameStateOut
 from .guests import AnswerIn, AnswerOut, JoinIn, JoinOut, LeaderboardRow
 from .question_sets import (
@@ -14,10 +22,12 @@ from .question_sets import (
 
 __all__ = [
     "AuthOut",
+    "ChangePasswordIn",
     "LoginIn",
     "OkOut",
     "RegisterIn",
     "UserOut",
+    "UserUpdateIn",
     "AnswerIn",
     "AnswerOut",
     "GameOut",
