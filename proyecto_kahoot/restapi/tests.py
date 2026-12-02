@@ -232,7 +232,9 @@ class ApiTests(TestCase):
             "/api/guest/games/ABC123/leaderboard", **headers
         )
         self.assertEqual(leaderboard.status_code, 200)
-        self.assertEqual(leaderboard.json()[0]["nickname"], "guest one")
+        self.assertEqual(
+            leaderboard.json()["items"][0]["nickname"], "guest one"
+        )
 
         repeated = self.post_json(
             "/api/guest/games/ABC123/answers",
@@ -306,7 +308,9 @@ class ApiTests(TestCase):
         )
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual([row["id"] for row in response.json()], [public.id])
+        self.assertEqual(
+            [row["id"] for row in response.json()["items"]], [public.id]
+        )
 
 
 class QuizEditorTests(TestCase):
@@ -808,8 +812,80 @@ class GuestEndpointsTests(TestCase):
             f"/api/guest/games/{self.game.code}/leaderboard", **self.headers
         )
         self.assertEqual(leaderboard.status_code, 200)
-        self.assertEqual(leaderboard.json()[0]["answered_count"], 1)
-        self.assertEqual(leaderboard.json()[0]["accuracy"], 1.0)
+        self.assertEqual(leaderboard.json()["items"][0]["answered_count"], 1)
+        self.assertEqual(leaderboard.json()["items"][0]["accuracy"], 1.0)
+
+
+class DiscoveryAndPaginationTests(TestCase):
+    def setUp(self):
+        self.host = User.objects.create_user(
+            username="host_user_123",
+            password="password123",
+            display_name="Host User 123",
+        )
+        self.host_token = create_host_token(self.host)
+        self.alpha = QuestionSet.objects.create(
+            author=self.host,
+            title="Alpha public quiz",
+            visibility=QuestionSetVisibility.PUBLIC,
+        )
+        self.beta = QuestionSet.objects.create(
+            author=self.host,
+            title="Beta public quiz",
+            visibility=QuestionSetVisibility.PUBLIC,
+        )
+        self.draft = QuestionSet.objects.create(
+            author=self.host,
+            title="Draft private quiz",
+            visibility=QuestionSetVisibility.DRAFT,
+        )
+
+    def headers(self):
+        return {"HTTP_AUTHORIZATION": f"Bearer {self.host_token}"}
+
+    def test_list_question_sets_is_paginated(self):
+        response = self.client.get(
+            "/api/host/question-sets?page=1&page_size=1", **self.headers()
+        )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["total"], 3)
+        self.assertEqual(len(body["items"]), 1)
+        self.assertEqual(body["page"], 1)
+
+    def test_discover_supports_search_and_sort(self):
+        response = self.client.get(
+            "/api/host/question-sets/discover?q=alpha&sort=title", **self.headers()
+        )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["total"], 1)
+        self.assertEqual(body["items"][0]["id"], self.alpha.id)
+
+    def test_public_question_set_detail_hides_correctness(self):
+        question = Question.objects.create(
+            question_set=self.alpha, idx=0, text="Public question?"
+        )
+        QuestionOption.objects.create(
+            question=question, idx=0, label="Correct", is_correct=True
+        )
+        QuestionOption.objects.create(
+            question=question, idx=1, label="Wrong", is_correct=False
+        )
+
+        response = self.client.get(f"/api/public/question-sets/{self.alpha.id}")
+
+        self.assertEqual(response.status_code, 200)
+        options = response.json()["questions"][0]["options"]
+        self.assertEqual(len(options), 2)
+        self.assertNotIn("is_correct", options[0])
+
+    def test_private_question_set_is_not_public(self):
+        response = self.client.get(f"/api/public/question-sets/{self.draft.id}")
+
+        self.assertEqual(response.status_code, 404)
 
 
 class AuthEndpointTests(TestCase):

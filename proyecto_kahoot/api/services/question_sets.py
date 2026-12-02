@@ -44,6 +44,28 @@ def serialize_question_set_detail(question_set):
     }
 
 
+def serialize_public_question_set(question_set):
+    return {
+        "id": question_set.id,
+        "title": question_set.title,
+        "base_points": question_set.base_points,
+        "questions": [
+            {
+                "id": question.id,
+                "idx": question.idx,
+                "text": question.text,
+                "question_type": question.question_type,
+                "time_limit_seconds": question.time_limit_seconds,
+                "options": [
+                    {"id": option.id, "idx": option.idx, "label": option.label}
+                    for option in question.options.all()
+                ],
+            }
+            for question in question_set.questions.prefetch_related("options")
+        ],
+    }
+
+
 def validate_question_payload(payload):
     if not 2 <= len(payload.options) <= 6:
         raise HttpError(422, "A question needs between 2 and 6 options")

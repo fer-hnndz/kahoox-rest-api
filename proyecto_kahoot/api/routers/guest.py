@@ -20,12 +20,14 @@ from ..schemas import (
     GuestSummaryOut,
     JoinIn,
     JoinOut,
+    LeaderboardPage,
     LeaderboardRow,
     OkOut,
 )
 from ..services import (
     build_leaderboard,
     calculate_result,
+    paginate_list,
     participant_stats,
     question_started_at,
     save_answer,
@@ -244,10 +246,20 @@ def list_participants(request, game_code: str):
 
 @guest_router.get(
     "/games/{game_code}/leaderboard",
-    response=list[LeaderboardRow],
+    response=LeaderboardPage,
     auth=GuestToken(),
 )
-def leaderboard(request, game_code: str):
+def leaderboard(
+    request, game_code: str, page: int = 1, page_size: int = 20
+):
     game = get_object_or_404(Game, code=game_code)
     resolve_participant(game, request)
-    return build_leaderboard(game)
+    items, total, page, page_size = paginate_list(
+        build_leaderboard(game), page, page_size
+    )
+    return {
+        "items": items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+    }

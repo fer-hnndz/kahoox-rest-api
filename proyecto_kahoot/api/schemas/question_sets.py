@@ -75,3 +75,32 @@ class QuestionOrderIn(Schema):
 
 class QuestionBulkIn(Schema):
     questions: list[QuestionIn] = Field(min_length=1)
+
+
+class QuestionSetPage(Schema):
+    items: list[QuestionSetOut]
+    total: int
+    page: int
+    page_size: int
+
+
+class PublicOptionOut(Schema):
+    id: int
+    idx: int
+    label: str
+
+
+class PublicQuestionOut(Schema):
+    id: int
+    idx: int
+    text: str
+    question_type: int
+    time_limit_seconds: int
+    options: list[PublicOptionOut]
+
+
+class PublicQuestionSetOut(Schema):
+    id: int
+    title: str
+    base_points: int
+    questions: list[PublicQuestionOut]

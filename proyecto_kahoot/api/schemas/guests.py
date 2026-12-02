@@ -77,3 +77,10 @@ class GuestSummaryOut(Schema):
     correct_count: int
     answered_count: int
     accuracy: float
+
+
+class LeaderboardPage(Schema):
+    items: list[LeaderboardRow]
+    total: int
+    page: int
+    page_size: int

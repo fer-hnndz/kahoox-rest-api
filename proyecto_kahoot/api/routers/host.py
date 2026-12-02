@@ -25,6 +25,7 @@ from ..schemas import (
     QuestionSetDetailOut,
     QuestionSetIn,
     QuestionSetOut,
+    QuestionSetPage,
     QuestionSetUpdateIn,
 )
 from ..services import (
@@ -60,14 +61,59 @@ def create_question_set(request, payload: QuestionSetIn):
     return QuestionSet.objects.create(author=request.user, **payload.model_dump())
 
 
-@host_router.get("/question-sets", response=list[QuestionSetOut])
-def list_question_sets(request: HttpRequest):
-    return QuestionSet.objects.filter(author=request.user)
+@host_router.get("/question-sets", response=QuestionSetPage)
+def list_question_sets(
+    request: HttpRequest,
+    q: str | None = None,
+    page: int = 1,
+    page_size: int = 20,
+):
+    question_sets = QuestionSet.objects.filter(author=request.user)
+    if q:
+        question_sets = question_sets.filter(title__icontains=q)
+
+    items, total, page, page_size = paginate_queryset(
+        question_sets, page, page_size
+    )
+    return {
+        "items": items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+    }
 
 
-@host_router.get("/question-sets/discover", response=list[QuestionSetOut])
-def list_public_question_sets(request: HttpRequest):
-    return QuestionSet.objects.filter(visibility=QuestionSetVisibility.PUBLIC)
+@host_router.get("/question-sets/discover", response=QuestionSetPage)
+def list_public_question_sets(
+    request: HttpRequest,
+    q: str | None = None,
+    page: int = 1,
+    page_size: int = 20,
+    sort: str = "-created_at",
+    author: str | None = None,
+):
+    allowed_sort = {"created_at", "-created_at", "title", "-title"}
+    if sort not in allowed_sort:
+        raise HttpError(422, "Invalid sort field")
+
+    question_sets = QuestionSet.objects.filter(
+        visibility=QuestionSetVisibility.PUBLIC
+    ).select_related("author")
+    if q:
+        question_sets = question_sets.filter(title__icontains=q)
+    if author:
+        question_sets = question_sets.filter(author__username=author)
+    question_sets = question_sets.order_by(sort)
+
+    items, total, page, page_size = paginate_queryset(
+        question_sets, page, page_size
+    )
+    return {
+        "items": items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+    }
 
 
 @host_router.get("/question-sets/{set_id}", response=QuestionSetDetailOut)
