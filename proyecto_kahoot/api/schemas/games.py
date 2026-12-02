@@ -26,6 +26,8 @@ class GameStateOut(Schema):
     answered_count: int
     score: int
     streak: int
+    rank: int
+    participant_count: int
 
 
 class GameListRow(Schema):

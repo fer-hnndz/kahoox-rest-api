@@ -13,15 +13,38 @@ from ..authentication import GuestToken, resolve_participant
 from ..schemas import (
     AnswerIn,
     AnswerOut,
+    GamePublicOut,
     GameStateOut,
+    GuestAnswerResultOut,
+    GuestMeOut,
+    GuestSummaryOut,
     JoinIn,
     JoinOut,
     LeaderboardRow,
+    OkOut,
 )
-from ..services import calculate_result, question_started_at, save_answer
+from ..services import (
+    build_leaderboard,
+    calculate_result,
+    participant_stats,
+    question_started_at,
+    save_answer,
+)
 
 
 guest_router = Router(tags=["guest"])
+
+
+@guest_router.get("/games/{game_code}", response=GamePublicOut)
+def game_info(request, game_code: str):
+    game = get_object_or_404(Game, code=game_code)
+    return {
+        "code": game.code,
+        "title": game.question_set.title,
+        "status": game.status,
+        "question_count": game.question_set.questions.count(),
+        "can_join": game.status == GameStatus.LOBBY,
+    }
 
 
 @guest_router.post("/games/{game_code}/join", response=JoinOut)
@@ -29,12 +52,19 @@ def join_game(request, game_code: str, payload: JoinIn):
     game = get_object_or_404(Game, code=game_code)
     if game.status != GameStatus.LOBBY:
         raise HttpError(409, "This game is not accepting players")
+    if GameParticipant.objects.filter(
+        game=game, nickname__iexact=payload.nickname
+    ).exists():
+        raise HttpError(409, "Nickname is already taken in this game")
 
     participant, token = create_guest(game, payload.nickname)
     return {
         "participant_id": participant.id,
         "nickname": participant.nickname,
         "token": token,
+        "game_title": game.question_set.title,
+        "question_count": game.question_set.questions.count(),
+        "status": game.status,
     }
 
 
@@ -95,6 +125,41 @@ def submit_answer(request, game_code: str, payload: AnswerIn):
     }
 
 
+@guest_router.get(
+    "/games/{game_code}/answers/{question_id}",
+    response=GuestAnswerResultOut,
+    auth=GuestToken(),
+)
+def answer_result(request, game_code: str, question_id: int):
+    game = get_object_or_404(Game, code=game_code)
+    participant = resolve_participant(game, request)
+    question = get_object_or_404(
+        Question, pk=question_id, question_set=game.question_set
+    )
+    answer = GameAnswer.objects.filter(
+        participant=participant, question=question
+    ).first()
+    if answer is None:
+        raise HttpError(404, "Answer not found")
+
+    correct_option_ids = None
+    if game.status == GameStatus.FINISHED:
+        correct_option_ids = list(
+            question.options.filter(is_correct=True).values_list("id", flat=True)
+        )
+
+    return {
+        "question_id": question.id,
+        "is_correct": answer.is_correct,
+        "points_awarded": answer.points_awarded,
+        "streak_after": answer.streak_after,
+        "score": participant.score,
+        "elapsed_ms": answer.elapsed_ms,
+        "answered_at": answer.created_at,
+        "correct_option_ids": correct_option_ids,
+    }
+
+
 @guest_router.get("/games/{game_code}/state", response=GameStateOut, auth=GuestToken())
 def game_state(request, game_code: str):
     game = get_object_or_404(Game, code=game_code)
@@ -112,6 +177,7 @@ def game_state(request, game_code: str):
             None,
         )
 
+    stats = participant_stats(participant)
     return {
         "status": game.status,
         "current_index": current_index,
@@ -122,7 +188,58 @@ def game_state(request, game_code: str):
         "answered_count": participant.answers.count(),
         "score": participant.score,
         "streak": participant.streak,
+        "rank": stats["rank"],
+        "participant_count": game.participants.count(),
     }
+
+
+@guest_router.get(
+    "/games/{game_code}/me", response=GuestMeOut, auth=GuestToken()
+)
+def guest_me(request, game_code: str):
+    game = get_object_or_404(Game, code=game_code)
+    participant = resolve_participant(game, request)
+    stats = participant_stats(participant)
+    return {
+        "participant_id": stats["participant_id"],
+        "nickname": stats["nickname"],
+        "score": stats["score"],
+        "streak": stats["streak"],
+        "rank": stats["rank"],
+        "answered_count": stats["answered_count"],
+    }
+
+
+@guest_router.get(
+    "/games/{game_code}/summary", response=GuestSummaryOut, auth=GuestToken()
+)
+def guest_summary(request, game_code: str):
+    game = get_object_or_404(Game, code=game_code)
+    participant = resolve_participant(game, request)
+    return participant_stats(participant)
+
+
+@guest_router.post(
+    "/games/{game_code}/leave", response=OkOut, auth=GuestToken()
+)
+def leave_game(request, game_code: str):
+    game = get_object_or_404(Game, code=game_code)
+    participant = resolve_participant(game, request)
+    if game.status != GameStatus.LOBBY:
+        raise HttpError(409, "You can only leave a game in the lobby")
+    participant.delete()
+    return {"ok": True}
+
+
+@guest_router.get(
+    "/games/{game_code}/participants",
+    response=list[LeaderboardRow],
+    auth=GuestToken(),
+)
+def list_participants(request, game_code: str):
+    game = get_object_or_404(Game, code=game_code)
+    resolve_participant(game, request)
+    return build_leaderboard(game)
 
 
 @guest_router.get(
@@ -133,8 +250,4 @@ def game_state(request, game_code: str):
 def leaderboard(request, game_code: str):
     game = get_object_or_404(Game, code=game_code)
     resolve_participant(game, request)
-    return list(
-        GameParticipant.objects.filter(game=game)
-        .order_by("-score", "nickname")
-        .values("id", "nickname", "score", "streak")
-    )
+    return build_leaderboard(game)

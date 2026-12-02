@@ -2,6 +2,27 @@ from django.db import transaction
 
 from restapi.models import GameAnswer
 
+from .games import build_leaderboard
+
+
+def participant_stats(participant):
+    row = next(
+        row
+        for row in build_leaderboard(participant.game)
+        if row["id"] == participant.id
+    )
+    correct_count = participant.answers.filter(is_correct=True).count()
+    return {
+        "participant_id": participant.id,
+        "nickname": participant.nickname,
+        "score": participant.score,
+        "streak": participant.streak,
+        "rank": row["rank"],
+        "correct_count": correct_count,
+        "answered_count": row["answered_count"],
+        "accuracy": row["accuracy"],
+    }
+
 
 def calculate_result(options, selected_ids, game, question, server_elapsed_ms, streak):
     """Return (is_correct, points_awarded, streak_after)."""

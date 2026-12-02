@@ -1,5 +1,15 @@
+from datetime import datetime
+
 from ninja import Schema
 from pydantic import Field
+
+
+class GamePublicOut(Schema):
+    code: str
+    title: str
+    status: int
+    question_count: int
+    can_join: bool
 
 
 class JoinIn(Schema):
@@ -10,6 +20,9 @@ class JoinOut(Schema):
     participant_id: int
     nickname: str
     token: str
+    game_title: str
+    question_count: int
+    status: int
 
 
 class AnswerIn(Schema):
@@ -25,8 +38,42 @@ class AnswerOut(Schema):
     score: int
 
 
+class GuestAnswerResultOut(Schema):
+    question_id: int
+    is_correct: bool
+    points_awarded: int
+    streak_after: int
+    score: int
+    elapsed_ms: int
+    answered_at: datetime
+    correct_option_ids: list[int] | None = None
+
+
 class LeaderboardRow(Schema):
     id: int
     nickname: str
     score: int
     streak: int
+    rank: int
+    accuracy: float
+    answered_count: int
+
+
+class GuestMeOut(Schema):
+    participant_id: int
+    nickname: str
+    score: int
+    streak: int
+    rank: int
+    answered_count: int
+
+
+class GuestSummaryOut(Schema):
+    participant_id: int
+    nickname: str
+    score: int
+    streak: int
+    rank: int
+    correct_count: int
+    answered_count: int
+    accuracy: float

@@ -8,7 +8,7 @@ from .games import (
     question_result,
     question_started_at,
 )
-from .guests import calculate_result, save_answer
+from .guests import calculate_result, participant_stats, save_answer
 from .pagination import paginate_list, paginate_queryset
 from .question_sets import (
     bulk_replace_questions,
@@ -43,6 +43,7 @@ __all__ = [
     "owned_question_set",
     "paginate_list",
     "paginate_queryset",
+    "participant_stats",
     "question_result",
     "question_started_at",
     "reindex_questions",

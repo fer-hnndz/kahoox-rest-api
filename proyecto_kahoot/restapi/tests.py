@@ -672,6 +672,146 @@ class HostGameStatsTests(TestCase):
         self.assertIn(b"Beto", response.content)
 
 
+class GuestEndpointsTests(TestCase):
+    def setUp(self):
+        self.host = User.objects.create_user(
+            username="host_user_123",
+            password="password123",
+            display_name="Host User 123",
+        )
+        self.question_set = QuestionSet.objects.create(
+            author=self.host, title="Guest quiz title"
+        )
+        self.question = Question.objects.create(
+            question_set=self.question_set, idx=0, text="Guest question?"
+        )
+        self.correct = QuestionOption.objects.create(
+            question=self.question, idx=0, label="Correct", is_correct=True
+        )
+        self.wrong = QuestionOption.objects.create(
+            question=self.question, idx=1, label="Wrong", is_correct=False
+        )
+        self.game = Game.objects.create(
+            code="GUEST1", host=self.host, question_set=self.question_set
+        )
+        self.participant, self.token = create_guest(self.game, "Ana")
+        self.headers = {"HTTP_AUTHORIZATION": f"Bearer {self.token}"}
+
+    def answer(self):
+        answer = GameAnswer.objects.create(
+            participant=self.participant,
+            question=self.question,
+            elapsed_ms=1200,
+            is_correct=True,
+            points_awarded=100,
+            streak_after=1,
+        )
+        answer.selected_options.set([self.correct])
+        self.participant.score = 100
+        self.participant.streak = 1
+        self.participant.save(update_fields=["score", "streak"])
+        return answer
+
+    def test_public_game_info(self):
+        response = self.client.get(f"/api/guest/games/{self.game.code}")
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["title"], "Guest quiz title")
+        self.assertEqual(body["question_count"], 1)
+        self.assertTrue(body["can_join"])
+
+    def test_join_returns_metadata_and_rejects_duplicate_nickname(self):
+        payload = json.dumps({"nickname": "Beto"})
+        joined = self.client.post(
+            f"/api/guest/games/{self.game.code}/join",
+            data=payload,
+            content_type="application/json",
+        )
+        self.assertEqual(joined.status_code, 200)
+        self.assertEqual(joined.json()["game_title"], "Guest quiz title")
+        self.assertEqual(joined.json()["question_count"], 1)
+
+        duplicate = self.client.post(
+            f"/api/guest/games/{self.game.code}/join",
+            data=payload,
+            content_type="application/json",
+        )
+        self.assertEqual(duplicate.status_code, 409)
+
+    def test_state_me_and_summary(self):
+        self.answer()
+        self.game.status = GameStatus.RUNNING
+        self.game.started_at = timezone.now()
+        self.game.question_order = [self.question.id]
+        self.game.save(update_fields=["status", "started_at", "question_order"])
+
+        state = self.client.get(
+            f"/api/guest/games/{self.game.code}/state", **self.headers
+        )
+        self.assertEqual(state.status_code, 200)
+        self.assertEqual(state.json()["rank"], 1)
+        self.assertEqual(state.json()["participant_count"], 1)
+
+        me = self.client.get(
+            f"/api/guest/games/{self.game.code}/me", **self.headers
+        )
+        self.assertEqual(me.status_code, 200)
+        self.assertEqual(me.json()["answered_count"], 1)
+
+        summary = self.client.get(
+            f"/api/guest/games/{self.game.code}/summary", **self.headers
+        )
+        self.assertEqual(summary.status_code, 200)
+        self.assertEqual(summary.json()["correct_count"], 1)
+        self.assertEqual(summary.json()["accuracy"], 1.0)
+
+    def test_answer_result_reveals_correct_options_only_when_finished(self):
+        self.answer()
+        url = f"/api/guest/games/{self.game.code}/answers/{self.question.id}"
+
+        hidden = self.client.get(url, **self.headers)
+        self.assertEqual(hidden.status_code, 200)
+        self.assertIsNone(hidden.json()["correct_option_ids"])
+
+        self.game.status = GameStatus.FINISHED
+        self.game.save(update_fields=["status"])
+
+        revealed = self.client.get(url, **self.headers)
+        self.assertEqual(revealed.status_code, 200)
+        self.assertEqual(
+            revealed.json()["correct_option_ids"], [self.correct.id]
+        )
+
+    def test_leave_only_works_in_lobby(self):
+        response = self.client.post(
+            f"/api/guest/games/{self.game.code}/leave", **self.headers
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(
+            GameParticipant.objects.filter(id=self.participant.id).exists()
+        )
+
+    def test_participants_and_leaderboard_include_rank(self):
+        self.answer()
+        create_guest(self.game, "Beto")
+
+        participants = self.client.get(
+            f"/api/guest/games/{self.game.code}/participants", **self.headers
+        )
+        self.assertEqual(participants.status_code, 200)
+        self.assertEqual(len(participants.json()), 2)
+        self.assertEqual(participants.json()[0]["nickname"], "Ana")
+        self.assertEqual(participants.json()[0]["rank"], 1)
+
+        leaderboard = self.client.get(
+            f"/api/guest/games/{self.game.code}/leaderboard", **self.headers
+        )
+        self.assertEqual(leaderboard.status_code, 200)
+        self.assertEqual(leaderboard.json()[0]["answered_count"], 1)
+        self.assertEqual(leaderboard.json()[0]["accuracy"], 1.0)
+
+
 class AuthEndpointTests(TestCase):
     def post_json(self, path, payload):
         return self.client.post(
