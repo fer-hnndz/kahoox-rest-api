@@ -1,4 +1,5 @@
 import json
+from datetime import timedelta
 
 from django.test import RequestFactory, TestCase
 from django.utils import timezone
@@ -9,9 +10,11 @@ from restapi.guest_auth import (
     participant_for_token,
     participant_from_request,
 )
+from restapi.host_auth import create_host_token
 from restapi.models import (
     Game,
     GameParticipant,
+    HostToken,
     Question,
     QuestionOption,
     QuestionSet,
@@ -58,9 +61,7 @@ class GuestAuthTests(TestCase):
 
     def test_identity_comes_from_bearer_header_not_body(self):
         guest, token = create_guest(self.game, "guest one")
-        request = RequestFactory().get(
-            "/", HTTP_AUTHORIZATION=f"Bearer {token}"
-        )
+        request = RequestFactory().get("/", HTTP_AUTHORIZATION=f"Bearer {token}")
 
         self.assertEqual(participant_from_request(self.game, request).pk, guest.pk)
 
@@ -98,7 +99,10 @@ class ApiTests(TestCase):
             password="password123",
             display_name="Host User 123",
         )
-        self.client.force_login(self.host)
+        self.host_token = create_host_token(self.host)
+
+    def host_headers(self):
+        return {"HTTP_AUTHORIZATION": f"Bearer {self.host_token}"}
 
     def post_json(self, path, payload=None, **extra):
         return self.client.post(
@@ -113,15 +117,14 @@ class ApiTests(TestCase):
 
         self.assertEqual(schema_response.status_code, 200)
         schema = schema_response.json()
-        self.assertTrue(
-            any("question-sets" in path for path in schema["paths"])
-        )
+        self.assertTrue(any("question-sets" in path for path in schema["paths"]))
         self.assertEqual(self.client.get("/api/docs").status_code, 200)
 
     def test_host_can_build_quiz_and_start_game(self):
         created = self.post_json(
             "/api/host/question-sets",
             {"title": "General knowledge quiz"},
+            **self.host_headers(),
         )
         self.assertEqual(created.status_code, 200)
         set_id = created.json()["id"]
@@ -135,18 +138,46 @@ class ApiTests(TestCase):
                     {"label": "5", "is_correct": False},
                 ],
             },
+            **self.host_headers(),
         )
         self.assertEqual(added.status_code, 200)
         self.assertEqual(len(added.json()["options"]), 2)
 
-        game_response = self.client.post(f"/api/host/games?set_id={set_id}")
+        game_response = self.client.post(
+            f"/api/host/games?set_id={set_id}", **self.host_headers()
+        )
         self.assertEqual(game_response.status_code, 200)
         code = game_response.json()["code"]
 
-        started = self.client.post(f"/api/host/games/{code}/start")
+        started = self.client.post(
+            f"/api/host/games/{code}/start", **self.host_headers()
+        )
         self.assertEqual(started.status_code, 200)
         self.assertEqual(started.json()["status"], GameStatus.RUNNING)
         self.assertEqual(len(started.json()["question_order"]), 1)
+
+    def test_host_routes_reject_session_without_token(self):
+        self.client.force_login(self.host)
+
+        response = self.client.get("/api/host/question-sets")
+
+        self.assertEqual(response.status_code, 401)
+
+    def test_host_routes_reject_guest_token(self):
+        question_set = QuestionSet.objects.create(
+            author=self.host, title="A long enough title"
+        )
+        game = Game.objects.create(
+            code="ABC123", host=self.host, question_set=question_set
+        )
+        _, guest_token = create_guest(game, "guest one")
+
+        response = self.client.get(
+            "/api/host/question-sets",
+            HTTP_AUTHORIZATION=f"Bearer {guest_token}",
+        )
+
+        self.assertEqual(response.status_code, 401)
 
     def test_guest_can_join_answer_and_read_leaderboard(self):
         question_set = QuestionSet.objects.create(
@@ -261,18 +292,17 @@ class ApiTests(TestCase):
 
         self.assertEqual(response.status_code, 401)
 
-
     def test_discover_returns_only_public_question_sets(self):
         public = QuestionSet.objects.create(
             author=self.host,
             title="Public quiz title",
             visibility=QuestionSetVisibility.PUBLIC,
         )
-        QuestionSet.objects.create(
-            author=self.host, title="Private quiz title"
-        )
+        QuestionSet.objects.create(author=self.host, title="Private quiz title")
 
-        response = self.client.get("/api/host/question-sets/discover")
+        response = self.client.get(
+            "/api/host/question-sets/discover", **self.host_headers()
+        )
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual([row["id"] for row in response.json()], [public.id])
@@ -284,15 +314,11 @@ class AuthEndpointTests(TestCase):
             path, data=json.dumps(payload), content_type="application/json"
         )
 
-    def test_csrf_endpoint_returns_token_and_sets_cookie(self):
-        response = self.client.get("/api/auth/csrf")
+    def bearer(self, token):
+        return {"HTTP_AUTHORIZATION": f"Bearer {token}"}
 
-        self.assertEqual(response.status_code, 200)
-        self.assertTrue(response.json()["csrfToken"])
-        self.assertIn("csrftoken", response.cookies)
-
-    def test_register_login_me_and_logout(self):
-        registered = self.post_json(
+    def test_register_returns_token_and_user(self):
+        response = self.post_json(
             "/api/auth/register",
             {
                 "username": "teacher_user_123",
@@ -300,23 +326,32 @@ class AuthEndpointTests(TestCase):
                 "password": "Sup3rSecret!2026",
             },
         )
-        self.assertEqual(registered.status_code, 200)
-        self.assertEqual(registered.json()["username"], "teacher_user_123")
 
-        me = self.client.get("/api/auth/me")
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertTrue(body["token"])
+        self.assertEqual(body["user"]["username"], "teacher_user_123")
+
+        me = self.client.get("/api/auth/me", **self.bearer(body["token"]))
         self.assertEqual(me.status_code, 200)
         self.assertEqual(me.json()["display_name"], "Teacher User 123")
 
-        logged_out = self.client.post("/api/auth/logout")
-        self.assertEqual(logged_out.status_code, 200)
-        self.assertEqual(self.client.get("/api/auth/me").status_code, 401)
+    def test_login_returns_token(self):
+        User.objects.create_user(
+            username="teacher_user_123",
+            display_name="Teacher User 123",
+            password="Sup3rSecret!2026",
+        )
 
-        logged_in = self.post_json(
+        response = self.post_json(
             "/api/auth/login",
             {"username": "teacher_user_123", "password": "Sup3rSecret!2026"},
         )
-        self.assertEqual(logged_in.status_code, 200)
-        self.assertEqual(self.client.get("/api/auth/me").status_code, 200)
+
+        self.assertEqual(response.status_code, 200)
+        token = response.json()["token"]
+        me = self.client.get("/api/auth/me", **self.bearer(token))
+        self.assertEqual(me.status_code, 200)
 
     def test_login_with_wrong_password_is_rejected(self):
         User.objects.create_user(
@@ -332,8 +367,31 @@ class AuthEndpointTests(TestCase):
 
         self.assertEqual(response.status_code, 401)
 
-    def test_me_requires_authentication(self):
+    def test_me_requires_token(self):
         self.assertEqual(self.client.get("/api/auth/me").status_code, 401)
+
+    def test_logout_revokes_token(self):
+        User.objects.create_user(
+            username="teacher_user_123",
+            display_name="Teacher User 123",
+            password="Sup3rSecret!2026",
+        )
+        logged_in = self.post_json(
+            "/api/auth/login",
+            {"username": "teacher_user_123", "password": "Sup3rSecret!2026"},
+        )
+        token = logged_in.json()["token"]
+
+        self.assertEqual(
+            self.client.get("/api/auth/me", **self.bearer(token)).status_code, 200
+        )
+        logged_out = self.client.post(
+            "/api/auth/logout", **self.bearer(token)
+        )
+        self.assertEqual(logged_out.status_code, 200)
+        self.assertEqual(
+            self.client.get("/api/auth/me", **self.bearer(token)).status_code, 401
+        )
 
     def test_duplicate_register_is_rejected(self):
         payload = {
@@ -341,8 +399,12 @@ class AuthEndpointTests(TestCase):
             "display_name": "Teacher User 123",
             "password": "Sup3rSecret!2026",
         }
-        self.assertEqual(self.post_json("/api/auth/register", payload).status_code, 200)
-        self.assertEqual(self.post_json("/api/auth/register", payload).status_code, 409)
+        self.assertEqual(
+            self.post_json("/api/auth/register", payload).status_code, 200
+        )
+        self.assertEqual(
+            self.post_json("/api/auth/register", payload).status_code, 409
+        )
 
     def test_weak_password_is_rejected(self):
         response = self.post_json(
@@ -355,3 +417,30 @@ class AuthEndpointTests(TestCase):
         )
 
         self.assertEqual(response.status_code, 422)
+
+    def test_expired_token_is_rejected(self):
+        user = User.objects.create_user(
+            username="teacher_user_123",
+            display_name="Teacher User 123",
+            password="Sup3rSecret!2026",
+        )
+        token = create_host_token(user)
+        HostToken.objects.filter(user=user).update(
+            expires_at=timezone.now() - timedelta(seconds=1)
+        )
+
+        response = self.client.get("/api/auth/me", **self.bearer(token))
+
+        self.assertEqual(response.status_code, 401)
+
+    def test_token_is_stored_hashed(self):
+        user = User.objects.create_user(
+            username="teacher_user_123",
+            display_name="Teacher User 123",
+            password="Sup3rSecret!2026",
+        )
+        token = create_host_token(user)
+
+        host_token = HostToken.objects.get(user=user)
+
+        self.assertNotEqual(host_token.token_hash, token)

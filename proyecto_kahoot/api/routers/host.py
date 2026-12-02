@@ -1,15 +1,15 @@
 import secrets
 
 from django.db import transaction
+from django.http import HttpRequest
 from django.utils import timezone
 from ninja import Router
 from ninja.errors import HttpError
-from ninja.security import django_auth
-from django.http import HttpRequest
 
 from restapi.custom_types import GameStatus, QuestionSetVisibility
 from restapi.models import Game, Question, QuestionOption, QuestionSet
 
+from ..authentication import HostTokenAuth
 from ..schemas import (
     GameOut,
     QuestionIn,
@@ -26,7 +26,7 @@ from ..services import (
     serialize_question,
 )
 
-host_router = Router(auth=django_auth, tags=["host"])
+host_router = Router(auth=HostTokenAuth(), tags=["host"])
 
 
 @host_router.post("/question-sets", response=QuestionSetOut)

@@ -50,14 +50,13 @@ def _env_list(name, default=""):
     return [item.strip() for item in os.getenv(name, default).split(",") if item.strip()]
 
 
-# Browser clients live on another origin in dev; prod must inject its own origins.
+# API hosts use bearer tokens; CORS does not need credentials/cookies.
 _default_origin = "http://localhost:3000" if ENVIRONMENT == "dev" else ""
-
 CORS_ALLOWED_ORIGINS = _env_list("CORS_ALLOWED_ORIGINS", _default_origin)
-CORS_ALLOW_CREDENTIALS = True
 
-# Django rejects POSTs whose Origin is not trusted, even when CORS allows it.
-CSRF_TRUSTED_ORIGINS = _env_list("CSRF_TRUSTED_ORIGINS", _default_origin)
+HOST_TOKEN_TTL_DAYS = int(os.getenv("HOST_TOKEN_TTL_DAYS", "7"))
+
+# Django admin still uses session + CSRF; these settings only affect it.
 CSRF_COOKIE_HTTPONLY = True
 CSRF_COOKIE_SAMESITE = "Lax"
 CSRF_COOKIE_SECURE = ENVIRONMENT == "prod"
@@ -72,6 +71,7 @@ AUTH_USER_MODEL = "restapi.User"
 
 INSTALLED_APPS = [
     "corsheaders",
+    "ninja",
     "django.contrib.admin",
     "django.contrib.auth",
     "django.contrib.contenttypes",

@@ -25,6 +25,18 @@ class User(AbstractUser):
     USERNAME_FIELD = "username"
 
 
+class HostToken(models.Model):
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="api_tokens"
+    )
+    token_hash = models.CharField(max_length=64, unique=True)
+    created_at = models.DateTimeField("Created At", auto_now_add=True)
+    expires_at = models.DateTimeField("Expires At")
+
+    def __str__(self):
+        return f"{self.user.username} token"
+
+
 class QuestionSet(TimeStampedModel):
     author = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="question_sets"

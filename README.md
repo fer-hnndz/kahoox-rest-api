@@ -13,17 +13,22 @@ uv run python manage.py runserver
 
 - Docs (Scalar): `http://127.0.0.1:8000/api/docs`
 - OpenAPI JSON: `http://127.0.0.1:8000/api/openapi.json`
+- Exportar el schema sin servidor:
+  ```bash
+  uv run python manage.py export_openapi_schema --api api.api --output openapi.json --indent 2
+  ```
 
-## Auth de hosts
+## Auth de docentes
 
-Los endpoints `/api/host/...` usan la sesión de Django. Desde un browser:
+Los docentes se registran/loguean y reciben un bearer token:
 
-1. `GET /api/auth/csrf` → devuelve `csrfToken` y setea la cookie `csrftoken`.
-2. `POST /api/auth/login` (o `/register`) con header `X-CSRFToken`.
-3. Enviar `X-CSRFToken` en todo POST/PATCH de `/api/host/...`.
-4. `GET /api/auth/me` y `POST /api/auth/logout`.
+1. `POST /api/auth/register` o `POST /api/auth/login` → `{token, user}`.
+2. Enviar `Authorization: Bearer <token>` en todo `/api/host/...`.
+3. `GET /api/auth/me` y `POST /api/auth/logout` (revoca el token actual).
 
-Si el front corre en otro origen, configurar `CORS_ALLOWED_ORIGINS` y `CSRF_TRUSTED_ORIGINS` (ver `.env.example`). Nunca usar `*` con credenciales.
+El token expira según `HOST_TOKEN_TTL_DAYS` (default 7). Los estudiantes no se registran: entran como guests con el token que devuelve `/api/guest/games/{code}/join`.
+
+Si el front corre en otro origen, configurar `CORS_ALLOWED_ORIGINS` (ver `.env.example`).
 
 ## Tests
 

@@ -1,27 +1,20 @@
 from django.contrib.auth import authenticate
-from django.contrib.auth import login as django_login
-from django.contrib.auth import logout as django_logout
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
-from django.middleware.csrf import get_token
 from ninja import Router
 from ninja.errors import HttpError
-from ninja.security import django_auth
 
+from restapi.host_auth import create_host_token
 from restapi.models import User
 
-from ..schemas import CsrfOut, LoginIn, OkOut, RegisterIn, UserOut
+from ..authentication import HostTokenAuth
+from ..schemas import AuthOut, LoginIn, OkOut, RegisterIn, UserOut
 
 
 auth_router = Router(tags=["auth"])
 
 
-@auth_router.get("/csrf", response=CsrfOut)
-def csrf(request):
-    return {"csrfToken": get_token(request)}
-
-
-@auth_router.post("/register", response=UserOut)
+@auth_router.post("/register", response=AuthOut)
 def register(request, payload: RegisterIn):
     if User.objects.filter(username=payload.username).exists():
         raise HttpError(409, "Username already taken")
@@ -37,25 +30,26 @@ def register(request, payload: RegisterIn):
         display_name=payload.display_name,
         password=payload.password,
     )
-    django_login(request, user)
-    return UserOut.from_orm(user)
+    token = create_host_token(user)
+    return {"token": token, "user": UserOut.from_orm(user)}
 
 
-@auth_router.post("/login", response=UserOut)
+@auth_router.post("/login", response=AuthOut)
 def login(request, payload: LoginIn):
     user = authenticate(request, username=payload.username, password=payload.password)
     if user is None:
         raise HttpError(401, "Invalid credentials")
-    django_login(request, user)
-    return UserOut.from_orm(user)
+
+    token = create_host_token(user)
+    return {"token": token, "user": UserOut.from_orm(user)}
 
 
-@auth_router.post("/logout", response=OkOut)
+@auth_router.post("/logout", response=OkOut, auth=HostTokenAuth())
 def logout(request):
-    django_logout(request)
+    request.auth.delete()
     return {"ok": True}
 
 
-@auth_router.get("/me", response=UserOut, auth=django_auth)
+@auth_router.get("/me", response=UserOut, auth=HostTokenAuth())
 def me(request):
     return UserOut.from_orm(request.user)

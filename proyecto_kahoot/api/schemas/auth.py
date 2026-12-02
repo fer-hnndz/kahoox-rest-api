@@ -2,10 +2,6 @@ from ninja import Schema
 from pydantic import Field
 
 
-class CsrfOut(Schema):
-    csrfToken: str
-
-
 class LoginIn(Schema):
     username: str
     password: str
@@ -21,6 +17,11 @@ class UserOut(Schema):
     id: int
     username: str
     display_name: str
+
+
+class AuthOut(Schema):
+    token: str
+    user: UserOut
 
 
 class OkOut(Schema):
