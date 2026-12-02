@@ -67,3 +67,11 @@ class QuestionSetDetailOut(Schema):
     visibility: int
     base_points: int
     questions: list[QuestionOut]
+
+
+class QuestionOrderIn(Schema):
+    question_ids: list[int]
+
+
+class QuestionBulkIn(Schema):
+    questions: list[QuestionIn] = Field(min_length=1)

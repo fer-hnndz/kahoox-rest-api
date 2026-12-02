@@ -1,12 +1,23 @@
+from django.db import transaction
+from django.db.models import F
 from django.shortcuts import get_object_or_404
+from ninja.errors import HttpError
 
-from restapi.models import QuestionSet
+from restapi.custom_types import GameStatus, QuestionType
+from restapi.models import Question, QuestionOption, QuestionSet
 
 from ..schemas import OptionOut
 
 
 def owned_question_set(request, set_id):
     return get_object_or_404(QuestionSet, pk=set_id, author=request.user)
+
+
+def owned_question(request, set_id, question_id):
+    question_set = owned_question_set(request, set_id)
+    return get_object_or_404(
+        Question, pk=question_id, question_set=question_set
+    )
 
 
 def serialize_question(question):
@@ -18,3 +29,171 @@ def serialize_question(question):
         "time_limit_seconds": question.time_limit_seconds,
         "options": [OptionOut.from_orm(option) for option in question.options.all()],
     }
+
+
+def serialize_question_set_detail(question_set):
+    return {
+        "id": question_set.id,
+        "title": question_set.title,
+        "visibility": question_set.visibility,
+        "base_points": question_set.base_points,
+        "questions": [
+            serialize_question(question)
+            for question in question_set.questions.prefetch_related("options")
+        ],
+    }
+
+
+def validate_question_payload(payload):
+    if not 2 <= len(payload.options) <= 6:
+        raise HttpError(422, "A question needs between 2 and 6 options")
+
+    correct_count = sum(option.is_correct for option in payload.options)
+    if correct_count == 0:
+        raise HttpError(422, "At least one option must be correct")
+    if (
+        payload.question_type
+        in (QuestionType.SINGLE_CHOICE, QuestionType.TRUE_OR_FALSE)
+        and correct_count != 1
+    ):
+        raise HttpError(422, "This question type requires exactly one correct option")
+
+
+def _create_options(question, options):
+    QuestionOption.objects.bulk_create(
+        [
+            QuestionOption(
+                question=question,
+                idx=option_index,
+                label=option.label,
+                is_correct=option.is_correct,
+            )
+            for option_index, option in enumerate(options)
+        ]
+    )
+
+
+def _copy_options(source_question, target_question):
+    QuestionOption.objects.bulk_create(
+        [
+            QuestionOption(
+                question=target_question,
+                idx=option.idx,
+                label=option.label,
+                is_correct=option.is_correct,
+            )
+            for option in source_question.options.all()
+        ]
+    )
+
+
+def create_question(question_set, payload, idx):
+    validate_question_payload(payload)
+    with transaction.atomic():
+        question = Question.objects.create(
+            question_set=question_set,
+            idx=idx,
+            text=payload.text,
+            question_type=payload.question_type,
+            time_limit_seconds=payload.time_limit_seconds,
+        )
+        _create_options(question, payload.options)
+    return question
+
+
+def replace_question_options(question, options):
+    question.options.all().delete()
+    _create_options(question, options)
+
+
+def update_question(question, payload):
+    validate_question_payload(payload)
+    with transaction.atomic():
+        question.text = payload.text
+        question.question_type = payload.question_type
+        question.time_limit_seconds = payload.time_limit_seconds
+        question.save()
+        replace_question_options(question, payload.options)
+    return question
+
+
+def ensure_questions_editable(question_set):
+    if question_set.games.exclude(status=GameStatus.LOBBY).exists():
+        raise HttpError(409, "Cannot modify questions of a set with started games")
+
+
+def reindex_questions(question_set, ordered_ids):
+    current_ids = set(question_set.questions.values_list("id", flat=True))
+    if len(ordered_ids) != len(current_ids) or set(ordered_ids) != current_ids:
+        raise HttpError(422, "question_ids must contain every question exactly once")
+
+    with transaction.atomic():
+        Question.objects.filter(question_set=question_set).update(
+            idx=F("idx") + 1000
+        )
+        questions = {
+            question.id: question
+            for question in question_set.questions.all()
+        }
+        for index, question_id in enumerate(ordered_ids):
+            questions[question_id].idx = index
+        Question.objects.bulk_update(questions.values(), ["idx"])
+
+
+def delete_question(question):
+    if question.answers.exists():
+        raise HttpError(409, "Cannot delete a question that already has answers")
+    question_set = question.question_set
+    ensure_questions_editable(question_set)
+    with transaction.atomic():
+        question.delete()
+        remaining_ids = list(
+            question_set.questions.values_list("id", flat=True)
+        )
+        if remaining_ids:
+            reindex_questions(question_set, remaining_ids)
+
+
+def duplicate_question(question):
+    with transaction.atomic():
+        duplicate = Question.objects.create(
+            question_set=question.question_set,
+            idx=question.question_set.questions.count(),
+            text=question.text,
+            question_type=question.question_type,
+            time_limit_seconds=question.time_limit_seconds,
+        )
+        _copy_options(question, duplicate)
+    return duplicate
+
+
+def duplicate_question_set(question_set):
+    with transaction.atomic():
+        duplicate = QuestionSet.objects.create(
+            author=question_set.author,
+            title=f"{question_set.title} (copy)"[:150],
+            visibility=question_set.visibility,
+            shuffle_questions=question_set.shuffle_questions,
+            shuffle_options=question_set.shuffle_options,
+            base_points=question_set.base_points,
+        )
+        for question in question_set.questions.prefetch_related("options"):
+            copied = Question.objects.create(
+                question_set=duplicate,
+                idx=question.idx,
+                text=question.text,
+                question_type=question.question_type,
+                time_limit_seconds=question.time_limit_seconds,
+            )
+            _copy_options(question, copied)
+    return duplicate
+
+
+def bulk_replace_questions(question_set, payloads):
+    ensure_questions_editable(question_set)
+    with transaction.atomic():
+        question_set.questions.all().delete()
+        return [
+            create_question(question_set, payload, index)
+            for index, payload in enumerate(payloads)
+        ]

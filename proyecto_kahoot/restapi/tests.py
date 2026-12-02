@@ -13,6 +13,7 @@ from restapi.guest_auth import (
 from restapi.host_auth import create_host_token
 from restapi.models import (
     Game,
+    GameAnswer,
     GameParticipant,
     HostToken,
     Question,
@@ -306,6 +307,201 @@ class ApiTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual([row["id"] for row in response.json()], [public.id])
+
+
+class QuizEditorTests(TestCase):
+    def setUp(self):
+        self.host = User.objects.create_user(
+            username="host_user_123",
+            password="password123",
+            display_name="Host User 123",
+        )
+        self.host_token = create_host_token(self.host)
+        self.question_set = QuestionSet.objects.create(
+            author=self.host, title="Editor quiz title"
+        )
+        self.q1 = self.make_question(0, "First question?")
+        self.q2 = self.make_question(1, "Second question?")
+
+    def make_question(self, idx, text):
+        question = Question.objects.create(
+            question_set=self.question_set, idx=idx, text=text
+        )
+        QuestionOption.objects.create(
+            question=question, idx=0, label="Correct", is_correct=True
+        )
+        QuestionOption.objects.create(
+            question=question, idx=1, label="Wrong", is_correct=False
+        )
+        return question
+
+    def headers(self):
+        return {"HTTP_AUTHORIZATION": f"Bearer {self.host_token}"}
+
+    def send_json(self, method, path, payload):
+        return getattr(self.client, method)(
+            path,
+            data=json.dumps(payload),
+            content_type="application/json",
+            **self.headers(),
+        )
+
+    def question_payload(self, text="Updated question?", correct_count=1):
+        return {
+            "text": text,
+            "question_type": QuestionType.SINGLE_CHOICE,
+            "time_limit_seconds": 30,
+            "options": [
+                {"label": f"Option {index}", "is_correct": index < correct_count}
+                for index in range(3)
+            ],
+        }
+
+    def test_update_question_replaces_options(self):
+        response = self.send_json(
+            "patch",
+            f"/api/host/question-sets/{self.question_set.id}/questions/{self.q1.id}",
+            self.question_payload(),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["text"], "Updated question?")
+        self.assertEqual(body["time_limit_seconds"], 30)
+        self.assertEqual(len(body["options"]), 3)
+        self.q1.refresh_from_db()
+        self.assertEqual(self.q1.options.count(), 3)
+
+    def test_delete_question_reindexes_the_rest(self):
+        response = self.client.delete(
+            f"/api/host/question-sets/{self.question_set.id}/questions/{self.q1.id}",
+            **self.headers(),
+        )
+
+        self.assertEqual(response.status_code, 204)
+        self.q2.refresh_from_db()
+        self.assertEqual(self.q2.idx, 0)
+
+    def test_reorder_questions(self):
+        response = self.send_json(
+            "put",
+            f"/api/host/question-sets/{self.question_set.id}/questions/order",
+            {"question_ids": [self.q2.id, self.q1.id]},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            [row["id"] for row in response.json()],
+            [self.q2.id, self.q1.id],
+        )
+        self.q1.refresh_from_db()
+        self.q2.refresh_from_db()
+        self.assertEqual(self.q1.idx, 1)
+        self.assertEqual(self.q2.idx, 0)
+
+    def test_duplicate_question(self):
+        response = self.client.post(
+            f"/api/host/question-sets/{self.question_set.id}/questions/{self.q1.id}/duplicate",
+            **self.headers(),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertNotEqual(body["id"], self.q1.id)
+        self.assertEqual(body["idx"], 2)
+        self.assertEqual(len(body["options"]), 2)
+
+    def test_duplicate_question_set(self):
+        response = self.client.post(
+            f"/api/host/question-sets/{self.question_set.id}/duplicate",
+            **self.headers(),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertNotEqual(body["id"], self.question_set.id)
+        self.assertTrue(body["title"].endswith("(copy)"))
+        self.assertEqual(len(body["questions"]), 2)
+
+    def test_bulk_replace_questions(self):
+        response = self.send_json(
+            "put",
+            f"/api/host/question-sets/{self.question_set.id}/questions",
+            {"questions": [self.question_payload("Only question?")]},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.json()), 1)
+        self.assertEqual(self.question_set.questions.count(), 1)
+
+    def test_publish_and_unpublish(self):
+        published = self.client.post(
+            f"/api/host/question-sets/{self.question_set.id}/publish",
+            **self.headers(),
+        )
+        self.assertEqual(published.status_code, 200)
+        self.assertEqual(
+            published.json()["visibility"], QuestionSetVisibility.PUBLIC
+        )
+
+        unpublished = self.client.post(
+            f"/api/host/question-sets/{self.question_set.id}/unpublish",
+            **self.headers(),
+        )
+        self.assertEqual(unpublished.status_code, 200)
+        self.assertEqual(
+            unpublished.json()["visibility"], QuestionSetVisibility.DRAFT
+        )
+
+    def test_delete_question_set(self):
+        response = self.client.delete(
+            f"/api/host/question-sets/{self.question_set.id}",
+            **self.headers(),
+        )
+
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(
+            QuestionSet.objects.filter(id=self.question_set.id).exists()
+        )
+
+    def test_single_choice_requires_exactly_one_correct_option(self):
+        response = self.send_json(
+            "patch",
+            f"/api/host/question-sets/{self.question_set.id}/questions/{self.q1.id}",
+            self.question_payload(correct_count=2),
+        )
+
+        self.assertEqual(response.status_code, 422)
+
+    def test_cannot_delete_question_with_answers(self):
+        game = Game.objects.create(
+            code="ABC123", host=self.host, question_set=self.question_set
+        )
+        participant = GameParticipant.objects.create(
+            game=game, nickname="guest one", token_hash="guest-hash"
+        )
+        GameAnswer.objects.create(
+            participant=participant, question=self.q1, elapsed_ms=1000
+        )
+
+        response = self.client.delete(
+            f"/api/host/question-sets/{self.question_set.id}/questions/{self.q1.id}",
+            **self.headers(),
+        )
+
+        self.assertEqual(response.status_code, 409)
+
+    def test_cannot_delete_question_set_with_games(self):
+        Game.objects.create(
+            code="ABC123", host=self.host, question_set=self.question_set
+        )
+
+        response = self.client.delete(
+            f"/api/host/question-sets/{self.question_set.id}",
+            **self.headers(),
+        )
+
+        self.assertEqual(response.status_code, 409)
 
 
 class AuthEndpointTests(TestCase):

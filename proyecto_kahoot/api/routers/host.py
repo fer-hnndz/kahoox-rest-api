@@ -1,18 +1,19 @@
 import secrets
 
-from django.db import transaction
-from django.http import HttpRequest
+from django.http import HttpRequest, HttpResponse
 from django.utils import timezone
 from ninja import Router
 from ninja.errors import HttpError
 
 from restapi.custom_types import GameStatus, QuestionSetVisibility
-from restapi.models import Game, Question, QuestionOption, QuestionSet
+from restapi.models import Game, QuestionSet
 
 from ..authentication import HostTokenAuth
 from ..schemas import (
     GameOut,
+    QuestionBulkIn,
     QuestionIn,
+    QuestionOrderIn,
     QuestionOut,
     QuestionSetDetailOut,
     QuestionSetIn,
@@ -20,11 +21,22 @@ from ..schemas import (
     QuestionSetUpdateIn,
 )
 from ..services import (
+    bulk_replace_questions,
+    create_question,
+    delete_question,
+    duplicate_question,
+    duplicate_question_set,
+    ensure_questions_editable,
     generate_game_code,
     owned_game,
+    owned_question,
     owned_question_set,
+    reindex_questions,
     serialize_question,
+    serialize_question_set_detail,
+    update_question as update_question_record,
 )
+
 
 host_router = Router(auth=HostTokenAuth(), tags=["host"])
 
@@ -46,17 +58,7 @@ def list_public_question_sets(request: HttpRequest):
 
 @host_router.get("/question-sets/{set_id}", response=QuestionSetDetailOut)
 def get_question_set(request, set_id: int):
-    question_set = owned_question_set(request, set_id)
-    return {
-        "id": question_set.id,
-        "title": question_set.title,
-        "visibility": question_set.visibility,
-        "base_points": question_set.base_points,
-        "questions": [
-            serialize_question(question)
-            for question in question_set.questions.prefetch_related("options")
-        ],
-    }
+    return serialize_question_set_detail(owned_question_set(request, set_id))
 
 
 @host_router.patch("/question-sets/{set_id}", response=QuestionSetOut)
@@ -68,35 +70,101 @@ def update_question_set(request, set_id: int, payload: QuestionSetUpdateIn):
     return question_set
 
 
+@host_router.delete("/question-sets/{set_id}")
+def delete_question_set(request, set_id: int):
+    question_set = owned_question_set(request, set_id)
+    if question_set.games.exists():
+        raise HttpError(409, "Cannot delete a set that has games")
+    question_set.delete()
+    return HttpResponse(status=204)
+
+
 @host_router.post("/question-sets/{set_id}/questions", response=QuestionOut)
 def add_question(request, set_id: int, payload: QuestionIn):
     question_set = owned_question_set(request, set_id)
-    if not 2 <= len(payload.options) <= 6:
-        raise HttpError(422, "A question needs between 2 and 6 options")
-    if not any(option.is_correct for option in payload.options):
-        raise HttpError(422, "At least one option must be correct")
-
-    index = question_set.questions.count()
-    with transaction.atomic():
-        question = Question.objects.create(
-            question_set=question_set,
-            idx=index,
-            text=payload.text,
-            question_type=payload.question_type,
-            time_limit_seconds=payload.time_limit_seconds,
-        )
-        QuestionOption.objects.bulk_create(
-            [
-                QuestionOption(
-                    question=question,
-                    idx=option_index,
-                    label=option.label,
-                    is_correct=option.is_correct,
-                )
-                for option_index, option in enumerate(payload.options)
-            ]
-        )
+    question = create_question(
+        question_set, payload, question_set.questions.count()
+    )
     return serialize_question(question)
+
+
+@host_router.put(
+    "/question-sets/{set_id}/questions/order", response=list[QuestionOut]
+)
+def reorder_questions(request, set_id: int, payload: QuestionOrderIn):
+    question_set = owned_question_set(request, set_id)
+    ensure_questions_editable(question_set)
+    reindex_questions(question_set, payload.question_ids)
+    return [
+        serialize_question(question)
+        for question in question_set.questions.all()
+    ]
+
+
+@host_router.put(
+    "/question-sets/{set_id}/questions", response=list[QuestionOut]
+)
+def replace_questions(request, set_id: int, payload: QuestionBulkIn):
+    question_set = owned_question_set(request, set_id)
+    questions = bulk_replace_questions(question_set, payload.questions)
+    return [serialize_question(question) for question in questions]
+
+
+@host_router.patch(
+    "/question-sets/{set_id}/questions/{question_id}", response=QuestionOut
+)
+def update_question(
+    request, set_id: int, question_id: int, payload: QuestionIn
+):
+    question = owned_question(request, set_id, question_id)
+    ensure_questions_editable(question.question_set)
+    update_question_record(question, payload)
+    return serialize_question(question)
+
+
+@host_router.delete(
+    "/question-sets/{set_id}/questions/{question_id}"
+)
+def remove_question(request, set_id: int, question_id: int):
+    delete_question(owned_question(request, set_id, question_id))
+    return HttpResponse(status=204)
+
+
+@host_router.post(
+    "/question-sets/{set_id}/questions/{question_id}/duplicate",
+    response=QuestionOut,
+)
+def duplicate_existing_question(request, set_id: int, question_id: int):
+    question = owned_question(request, set_id, question_id)
+    return serialize_question(duplicate_question(question))
+
+
+@host_router.post(
+    "/question-sets/{set_id}/duplicate", response=QuestionSetDetailOut
+)
+def duplicate_existing_question_set(request, set_id: int):
+    question_set = duplicate_question_set(owned_question_set(request, set_id))
+    return serialize_question_set_detail(question_set)
+
+
+@host_router.post(
+    "/question-sets/{set_id}/publish", response=QuestionSetOut
+)
+def publish_question_set(request, set_id: int):
+    question_set = owned_question_set(request, set_id)
+    question_set.visibility = QuestionSetVisibility.PUBLIC
+    question_set.save(update_fields=["visibility"])
+    return question_set
+
+
+@host_router.post(
+    "/question-sets/{set_id}/unpublish", response=QuestionSetOut
+)
+def unpublish_question_set(request, set_id: int):
+    question_set = owned_question_set(request, set_id)
+    question_set.visibility = QuestionSetVisibility.DRAFT
+    question_set.save(update_fields=["visibility"])
+    return question_set
 
 
 @host_router.post("/games", response=GameOut)
