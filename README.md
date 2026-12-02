@@ -13,6 +13,7 @@ uv run python manage.py runserver
 
 - Docs (Scalar): `http://127.0.0.1:8000/api/docs`
 - OpenAPI JSON: `http://127.0.0.1:8000/api/openapi.json`
+- Track de endpoints: [`docs/api-endpoints-track.md`](docs/api-endpoints-track.md)
 - Exportar el schema sin servidor:
   ```bash
   uv run python manage.py export_openapi_schema --api api.api --output openapi.json --indent 2
