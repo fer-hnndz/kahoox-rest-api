@@ -15,7 +15,7 @@ def owned_game(request, game_code):
 
 
 def generate_game_code():
-    alphabet = string.ascii_uppercase + string.digits
+    alphabet = string.digits
     while True:
         code = "".join(secrets.choice(alphabet) for _ in range(6))
         if not Game.objects.filter(code=code).exists():

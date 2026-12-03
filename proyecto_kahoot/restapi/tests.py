@@ -149,6 +149,7 @@ class ApiTests(TestCase):
         )
         self.assertEqual(game_response.status_code, 200)
         code = game_response.json()["code"]
+        self.assertRegex(code, r"^\d{6}$")
 
         started = self.client.post(
             f"/api/host/games/{code}/start", **self.host_headers()
