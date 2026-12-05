@@ -281,6 +281,8 @@ def list_games(
                 distinct=True,
             ),
         )
+        # Meta.ordering is ignored once the query has aggregates.
+        .order_by("-created_at", "-id")
     )
     if status is not None:
         games = games.filter(status=status)

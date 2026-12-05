@@ -1355,3 +1355,18 @@ class PersistenceFieldsTests(TestCase):
             "/api/host/games?status=0", **self.host_headers()
         ).json()["items"]
         self.assertEqual(lobby[0]["accuracy"], 0.0)
+
+    def test_game_history_is_newest_first(self):
+        codes = ["100001", "100002", "100003"]
+        for code in codes:
+            Game.objects.create(
+                code=code,
+                host=self.host,
+                question_set=self.question_set,
+                status=GameStatus.FINISHED,
+            )
+
+        rows = self.client.get(
+            "/api/host/games?status=2", **self.host_headers()
+        ).json()["items"]
+        self.assertEqual([row["code"] for row in rows], codes[::-1])
