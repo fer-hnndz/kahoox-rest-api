@@ -3,7 +3,7 @@ from django.db.models import F
 from django.shortcuts import get_object_or_404
 from ninja.errors import HttpError
 
-from restapi.custom_types import GameStatus, QuestionType
+from restapi.custom_types import QuestionType
 from restapi.models import Question, QuestionOption, QuestionSet
 
 from ..schemas import OptionOut
@@ -131,8 +131,23 @@ def create_question(question_set, payload, idx):
 
 
 def replace_question_options(question, options):
-    question.options.all().delete()
-    _create_options(question, options)
+    """Update options in place (by position) so past answers keep their links."""
+    existing = list(question.options.order_by("idx"))
+    for option_index, option in enumerate(options):
+        if option_index < len(existing):
+            current = existing[option_index]
+            current.label = option.label
+            current.is_correct = option.is_correct
+            current.save(update_fields=["label", "is_correct", "updated_at"])
+        else:
+            QuestionOption.objects.create(
+                question=question,
+                idx=option_index,
+                label=option.label,
+                is_correct=option.is_correct,
+            )
+    for extra in existing[len(options):]:
+        extra.delete()
 
 
 def update_question(question, payload):
@@ -144,11 +159,6 @@ def update_question(question, payload):
         question.save()
         replace_question_options(question, payload.options)
     return question
-
-
-def ensure_questions_editable(question_set):
-    if question_set.games.exclude(status=GameStatus.LOBBY).exists():
-        raise HttpError(409, "Cannot modify questions of a set with started games")
 
 
 def reindex_questions(question_set, ordered_ids):
@@ -170,10 +180,8 @@ def reindex_questions(question_set, ordered_ids):
 
 
 def delete_question(question):
-    if question.answers.exists():
-        raise HttpError(409, "Cannot delete a question that already has answers")
+    # Past answers stay (with question = NULL) so game scores remain intact.
     question_set = question.question_set
-    ensure_questions_editable(question_set)
     with transaction.atomic():
         delete_image_files([question.image.name])
         question.delete()
@@ -224,7 +232,6 @@ def duplicate_question_set(question_set):
 
 
 def bulk_replace_questions(question_set, payloads):
-    ensure_questions_editable(question_set)
     with transaction.atomic():
         delete_image_files(
             question_set.questions.exclude(image="").values_list("image", flat=True)

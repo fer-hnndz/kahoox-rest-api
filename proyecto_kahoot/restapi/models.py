@@ -145,8 +145,13 @@ class GameAnswer(TimeStampedModel):
     participant = models.ForeignKey(
         GameParticipant, on_delete=models.CASCADE, related_name="answers"
     )
+    # Questions can be edited or removed after a game; answers survive.
     question = models.ForeignKey(
-        Question, on_delete=models.PROTECT, related_name="answers"
+        Question,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="answers",
     )
     selected_options = models.ManyToManyField(
         QuestionOption, related_name="answers", blank=True

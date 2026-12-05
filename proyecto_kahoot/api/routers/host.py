@@ -38,7 +38,6 @@ from ..services import (
     delete_question,
     duplicate_question,
     duplicate_question_set,
-    ensure_questions_editable,
     export_game_csv,
     game_list_row,
     game_results,
@@ -162,7 +161,6 @@ def add_question(request, set_id: int, payload: QuestionIn):
 )
 def reorder_questions(request, set_id: int, payload: QuestionOrderIn):
     question_set = owned_question_set(request, set_id)
-    ensure_questions_editable(question_set)
     reindex_questions(question_set, payload.question_ids)
     return [
         serialize_question(question)
@@ -186,7 +184,6 @@ def update_question(
     request, set_id: int, question_id: int, payload: QuestionIn
 ):
     question = owned_question(request, set_id, question_id)
-    ensure_questions_editable(question.question_set)
     update_question_record(question, payload)
     return serialize_question(question)
 
@@ -207,7 +204,6 @@ def upload_question_image(
     request, set_id: int, question_id: int, image: File[UploadedFile]
 ):
     question = owned_question(request, set_id, question_id)
-    ensure_questions_editable(question.question_set)
     set_question_image(question, image)
     return serialize_question(question)
 
@@ -218,7 +214,6 @@ def upload_question_image(
 )
 def delete_question_image(request, set_id: int, question_id: int):
     question = owned_question(request, set_id, question_id)
-    ensure_questions_editable(question.question_set)
     remove_question_image(question)
     return serialize_question(question)
 

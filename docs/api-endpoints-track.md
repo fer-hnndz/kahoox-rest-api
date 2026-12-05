@@ -50,12 +50,12 @@ Actualizado: 2026-12-05
 
 - [x] **7. `DELETE /api/host/question-sets/{set_id}`** — 409 si el set tiene partidas. **P0**
 - [x] **8. `PATCH /api/host/question-sets/{set_id}/questions/{question_id}`** — reemplaza opciones en transacción. **P0**
-- [x] **9. `DELETE /api/host/question-sets/{set_id}/questions/{question_id}`** — reindexa. 409 si tiene respuestas. **P0**
+- [x] **9. `DELETE /api/host/question-sets/{set_id}/questions/{question_id}`** — reindexa; las respuestas pasadas se conservan. **P0**
 - [x] **10. `PUT /api/host/question-sets/{set_id}/questions/order`** — reordena y valida IDs. **P0**
 - [x] **11. `POST /api/host/question-sets/{set_id}/duplicate`** — duplica set y preguntas. **P1**
 - [x] **12. `POST /api/host/question-sets/{set_id}/questions/{question_id}/duplicate`** — duplica pregunta. **P1**
 - [x] **13. `PUT /api/host/question-sets/{set_id}/questions`** — reemplazo masivo atómico. **P1**
-- [x] **14. `POST/DELETE /api/host/question-sets/{set_id}/questions/{question_id}/image`** — subida multipart (campo `image`), PNG/JPG/GIF/WEBP detectado por contenido, máx. 5 MB (413/415), 409 si el set tiene partidas iniciadas. `image_url` en `QuestionOut` y en el detalle público. Storage local en `MEDIA_ROOT`, servido en `/api/media/` solo con `DEBUG`. **P2**
+- [x] **14. `POST/DELETE /api/host/question-sets/{set_id}/questions/{question_id}/image`** — subida multipart (campo `image`), PNG/JPG/GIF/WEBP detectado por contenido, máx. 5 MB (413/415). `image_url` en `QuestionOut` y en el detalle público. Storage local en `MEDIA_ROOT`, servido en `/api/media/` solo con `DEBUG`. **P2**
 - [x] **15. `POST /api/host/question-sets/{set_id}/publish` + `unpublish`** — azúcar sobre `visibility`. **P2**
 - [ ] **16. `GET /api/host/question-sets/{set_id}/stats`** — dashboard de uso/precisión. **P2**
 
@@ -66,7 +66,7 @@ Actualizado: 2026-12-05
 - 2 a 6 opciones por pregunta.
 - Al menos una correcta.
 - `SINGLE_CHOICE` y `TRUE_OR_FALSE` exigen exactamente una correcta.
-- No se editan/borran preguntas de sets con partidas iniciadas; no se borran preguntas con respuestas.
+- Las preguntas se pueden editar, reordenar y borrar aunque el set ya se haya jugado. Al editar, las opciones se actualizan por posición (las respuestas pasadas conservan su enlace); al borrar, las respuestas quedan con `question = NULL` y los puntajes no cambian.
 
 ---
 

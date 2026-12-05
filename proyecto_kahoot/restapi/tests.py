@@ -481,15 +481,22 @@ class QuizEditorTests(TestCase):
 
         self.assertEqual(response.status_code, 422)
 
-    def test_cannot_delete_question_with_answers(self):
+    def test_question_with_answers_can_be_deleted_and_answers_survive(self):
         game = Game.objects.create(
-            code="ABC123", host=self.host, question_set=self.question_set
+            code="ABC123",
+            host=self.host,
+            question_set=self.question_set,
+            status=GameStatus.FINISHED,
         )
         participant = GameParticipant.objects.create(
-            game=game, nickname="guest one", token_hash="guest-hash"
+            game=game, nickname="guest one", token_hash="guest-hash", score=150
         )
-        GameAnswer.objects.create(
-            participant=participant, question=self.q1, elapsed_ms=1000
+        answer = GameAnswer.objects.create(
+            participant=participant,
+            question=self.q1,
+            elapsed_ms=1000,
+            is_correct=True,
+            points_awarded=150,
         )
 
         response = self.client.delete(
@@ -497,7 +504,63 @@ class QuizEditorTests(TestCase):
             **self.headers(),
         )
 
-        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.status_code, 204)
+        answer.refresh_from_db()
+        self.assertIsNone(answer.question_id)
+        self.assertTrue(answer.is_correct)
+        results = self.client.get(
+            f"/api/host/games/{game.code}/results", **self.headers()
+        )
+        self.assertEqual(results.status_code, 200)
+        self.assertEqual(results.json()["leaderboard"][0]["score"], 150)
+
+    def test_played_question_can_be_edited_keeping_answer_links(self):
+        game = Game.objects.create(
+            code="ABC124",
+            host=self.host,
+            question_set=self.question_set,
+            status=GameStatus.FINISHED,
+        )
+        participant = GameParticipant.objects.create(
+            game=game, nickname="guest one", token_hash="guest-hash-2"
+        )
+        chosen = self.q1.options.order_by("idx").first()
+        answer = GameAnswer.objects.create(
+            participant=participant, question=self.q1, elapsed_ms=1000
+        )
+        answer.selected_options.set([chosen])
+
+        response = self.send_json(
+            "patch",
+            f"/api/host/question-sets/{self.question_set.id}/questions/{self.q1.id}",
+            {
+                "text": "Edited after the game",
+                "options": [
+                    {"label": "New first", "is_correct": True},
+                    {"label": "New second", "is_correct": False},
+                ],
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["text"], "Edited after the game")
+        self.assertEqual(
+            [option["label"] for option in response.json()["options"]],
+            ["New first", "New second"],
+        )
+        self.assertEqual(
+            list(answer.selected_options.values_list("id", flat=True)),
+            [chosen.id],
+        )
+
+        reordered = self.send_json(
+            "put",
+            f"/api/host/question-sets/{self.question_set.id}/questions/order",
+            {"question_ids": list(
+                reversed(self.question_set.questions.values_list("id", flat=True))
+            )},
+        )
+        self.assertEqual(reordered.status_code, 200)
 
     def test_cannot_delete_question_set_with_games(self):
         Game.objects.create(
@@ -1251,14 +1314,14 @@ class PersistenceFieldsTests(TestCase):
         self.question.refresh_from_db()
         self.assertFalse(self.question.image)
 
-    def test_question_image_is_locked_once_a_game_started(self):
+    def test_question_image_can_change_after_the_set_was_played(self):
         Game.objects.create(
             code="123456",
             host=self.host,
             question_set=self.question_set,
-            status=GameStatus.RUNNING,
+            status=GameStatus.FINISHED,
         )
-        self.assertEqual(self.upload(PNG_BYTES).status_code, 409)
+        self.assertEqual(self.upload(PNG_BYTES).status_code, 200)
 
     def test_duplicated_question_gets_its_own_image_copy(self):
         self.upload(PNG_BYTES)
