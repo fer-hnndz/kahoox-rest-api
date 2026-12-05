@@ -59,6 +59,7 @@ def build_leaderboard(game):
             {
                 "id": participant.id,
                 "nickname": participant.nickname,
+                "avatar_color": participant.avatar_color,
                 "score": participant.score,
                 "streak": participant.streak,
                 "rank": rank,
@@ -76,6 +77,13 @@ def game_list_row(game):
     participant_count = getattr(
         game, "participant_count", game.participants.count()
     )
+    answers = GameAnswer.objects.filter(participant__game=game)
+    answer_count = getattr(game, "answer_count", None)
+    if answer_count is None:
+        answer_count = answers.count()
+    correct_count = getattr(game, "correct_answer_count", None)
+    if correct_count is None:
+        correct_count = answers.filter(is_correct=True).count()
     return {
         "code": game.code,
         "status": game.status,
@@ -83,6 +91,7 @@ def game_list_row(game):
         "question_set_title": game.question_set.title,
         "question_count": question_count,
         "participant_count": participant_count,
+        "accuracy": correct_count / answer_count if answer_count else 0.0,
         "started_at": game.started_at,
         "finished_at": game.finished_at,
     }

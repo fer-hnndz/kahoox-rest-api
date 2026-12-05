@@ -7,6 +7,7 @@ from restapi.custom_types import GameStatus, QuestionType
 from restapi.models import Question, QuestionOption, QuestionSet
 
 from ..schemas import OptionOut
+from .question_images import copy_question_image, delete_image_files, image_url
 
 
 def owned_question_set(request, set_id):
@@ -27,6 +28,7 @@ def serialize_question(question):
         "text": question.text,
         "question_type": question.question_type,
         "time_limit_seconds": question.time_limit_seconds,
+        "image_url": image_url(question),
         "options": [OptionOut.from_orm(option) for option in question.options.all()],
     }
 
@@ -35,6 +37,8 @@ def serialize_question_set_detail(question_set):
     return {
         "id": question_set.id,
         "title": question_set.title,
+        "subject": question_set.subject,
+        "description": question_set.description,
         "visibility": question_set.visibility,
         "base_points": question_set.base_points,
         "questions": [
@@ -48,6 +52,8 @@ def serialize_public_question_set(question_set):
     return {
         "id": question_set.id,
         "title": question_set.title,
+        "subject": question_set.subject,
+        "description": question_set.description,
         "base_points": question_set.base_points,
         "questions": [
             {
@@ -56,6 +62,7 @@ def serialize_public_question_set(question_set):
                 "text": question.text,
                 "question_type": question.question_type,
                 "time_limit_seconds": question.time_limit_seconds,
+                "image_url": image_url(question),
                 "options": [
                     {"id": option.id, "idx": option.idx, "label": option.label}
                     for option in question.options.all()
@@ -168,6 +175,7 @@ def delete_question(question):
     question_set = question.question_set
     ensure_questions_editable(question_set)
     with transaction.atomic():
+        delete_image_files([question.image.name])
         question.delete()
         remaining_ids = list(
             question_set.questions.values_list("id", flat=True)
@@ -186,6 +194,7 @@ def duplicate_question(question):
             time_limit_seconds=question.time_limit_seconds,
         )
         _copy_options(question, duplicate)
+        copy_question_image(question, duplicate)
     return duplicate
 
 
@@ -194,6 +203,8 @@ def duplicate_question_set(question_set):
         duplicate = QuestionSet.objects.create(
             author=question_set.author,
             title=f"{question_set.title} (copy)"[:150],
+            subject=question_set.subject,
+            description=question_set.description,
             visibility=question_set.visibility,
             shuffle_questions=question_set.shuffle_questions,
             shuffle_options=question_set.shuffle_options,
@@ -208,12 +219,16 @@ def duplicate_question_set(question_set):
                 time_limit_seconds=question.time_limit_seconds,
             )
             _copy_options(question, copied)
+            copy_question_image(question, copied)
     return duplicate
 
 
 def bulk_replace_questions(question_set, payloads):
     ensure_questions_editable(question_set)
     with transaction.atomic():
+        delete_image_files(
+            question_set.questions.exclude(image="").values_list("image", flat=True)
+        )
         question_set.questions.all().delete()
         return [
             create_question(question_set, payload, index)

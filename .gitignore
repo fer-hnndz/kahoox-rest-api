@@ -13,3 +13,6 @@ wheels/
 .env
 
 *.sqlite3
+
+# Uploaded media
+proyecto_kahoot/media/

@@ -1,7 +1,10 @@
 import json
+import shutil
+import tempfile
 from datetime import timedelta
 
-from django.test import RequestFactory, TestCase
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import RequestFactory, TestCase, override_settings
 from django.utils import timezone
 
 from restapi.custom_types import GameStatus, QuestionSetVisibility, QuestionType
@@ -1117,3 +1120,238 @@ class AuthEndpointTests(TestCase):
         )
 
         self.assertEqual(response.status_code, 401)
+
+
+PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+
+
+class PersistenceFieldsTests(TestCase):
+    def setUp(self):
+        self.media_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.media_dir, ignore_errors=True)
+        media_override = override_settings(MEDIA_ROOT=self.media_dir)
+        media_override.enable()
+        self.addCleanup(media_override.disable)
+
+        self.host = User.objects.create_user(
+            username="host_user_123",
+            password="password123",
+            display_name="Host User 123",
+        )
+        self.host_token = create_host_token(self.host)
+        self.question_set = QuestionSet.objects.create(
+            author=self.host, title="Persistence quiz title"
+        )
+        self.question = Question.objects.create(
+            question_set=self.question_set, idx=0, text="What is 2 + 2?"
+        )
+        QuestionOption.objects.create(
+            question=self.question, idx=0, label="4", is_correct=True
+        )
+        QuestionOption.objects.create(question=self.question, idx=1, label="5")
+
+    def host_headers(self):
+        return {"HTTP_AUTHORIZATION": f"Bearer {self.host_token}"}
+
+    def image_path(self):
+        return (
+            f"/api/host/question-sets/{self.question_set.id}"
+            f"/questions/{self.question.id}/image"
+        )
+
+    def upload(self, content, name="cover.png"):
+        return self.client.post(
+            self.image_path(),
+            {"image": SimpleUploadedFile(name, content)},
+            **self.host_headers(),
+        )
+
+    def test_subject_and_description_round_trip(self):
+        created = self.client.post(
+            "/api/host/question-sets",
+            data=json.dumps(
+                {
+                    "title": "Fotosíntesis básica",
+                    "subject": "Biología",
+                    "description": "Repaso para 2.º de secundaria",
+                }
+            ),
+            content_type="application/json",
+            **self.host_headers(),
+        )
+        self.assertEqual(created.status_code, 200)
+        body = created.json()
+        self.assertEqual(body["subject"], "Biología")
+        self.assertEqual(body["description"], "Repaso para 2.º de secundaria")
+
+        updated = self.client.patch(
+            f"/api/host/question-sets/{body['id']}",
+            data=json.dumps({"subject": "Ciencias", "description": ""}),
+            content_type="application/json",
+            **self.host_headers(),
+        )
+        self.assertEqual(updated.status_code, 200)
+        self.assertEqual(updated.json()["subject"], "Ciencias")
+        self.assertEqual(updated.json()["description"], "")
+
+        detail = self.client.get(
+            f"/api/host/question-sets/{body['id']}", **self.host_headers()
+        ).json()
+        self.assertEqual(detail["subject"], "Ciencias")
+
+        duplicate = self.client.post(
+            f"/api/host/question-sets/{body['id']}/duplicate",
+            **self.host_headers(),
+        ).json()
+        self.assertEqual(duplicate["subject"], "Ciencias")
+
+    def test_subject_length_is_validated(self):
+        response = self.client.patch(
+            f"/api/host/question-sets/{self.question_set.id}",
+            data=json.dumps({"subject": "x" * 81}),
+            content_type="application/json",
+            **self.host_headers(),
+        )
+        self.assertEqual(response.status_code, 422)
+
+    def test_question_image_upload_replace_and_delete(self):
+        uploaded = self.upload(PNG_BYTES)
+        self.assertEqual(uploaded.status_code, 200)
+        first_url = uploaded.json()["image_url"]
+        self.assertTrue(first_url.startswith("/api/media/questions/"))
+        self.assertTrue(first_url.endswith(".png"))
+        self.question.refresh_from_db()
+        first_name = self.question.image.name
+        storage = self.question.image.storage
+        self.assertTrue(storage.exists(first_name))
+
+        detail = self.client.get(
+            f"/api/host/question-sets/{self.question_set.id}",
+            **self.host_headers(),
+        ).json()
+        self.assertEqual(detail["questions"][0]["image_url"], first_url)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            replaced = self.upload(b"GIF89a" + b"\x00" * 32, name="x.png")
+        self.assertTrue(replaced.json()["image_url"].endswith(".gif"))
+        self.assertFalse(storage.exists(first_name))
+
+        self.question.refresh_from_db()
+        second_name = self.question.image.name
+        with self.captureOnCommitCallbacks(execute=True):
+            removed = self.client.delete(self.image_path(), **self.host_headers())
+        self.assertEqual(removed.status_code, 200)
+        self.assertIsNone(removed.json()["image_url"])
+        self.assertFalse(storage.exists(second_name))
+
+    def test_question_image_rejects_non_images_and_large_files(self):
+        self.assertEqual(self.upload(b"%PDF-1.7 not an image").status_code, 415)
+        with override_settings(QUESTION_IMAGE_MAX_BYTES=10):
+            self.assertEqual(self.upload(PNG_BYTES).status_code, 413)
+        self.question.refresh_from_db()
+        self.assertFalse(self.question.image)
+
+    def test_question_image_is_locked_once_a_game_started(self):
+        Game.objects.create(
+            code="123456",
+            host=self.host,
+            question_set=self.question_set,
+            status=GameStatus.RUNNING,
+        )
+        self.assertEqual(self.upload(PNG_BYTES).status_code, 409)
+
+    def test_duplicated_question_gets_its_own_image_copy(self):
+        self.upload(PNG_BYTES)
+        duplicate = self.client.post(
+            f"{self.image_path().removesuffix('/image')}/duplicate",
+            **self.host_headers(),
+        ).json()
+        self.question.refresh_from_db()
+        self.assertTrue(duplicate["image_url"].endswith(".png"))
+        self.assertNotEqual(
+            duplicate["image_url"], self.question.image.url
+        )
+
+        storage = self.question.image.storage
+        original_name = self.question.image.name
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.delete(
+                f"/api/host/question-sets/{self.question_set.id}"
+                f"/questions/{duplicate['id']}",
+                **self.host_headers(),
+            )
+        self.assertEqual(response.status_code, 204)
+        self.assertTrue(storage.exists(original_name))
+
+    def test_guest_avatar_color_is_saved_and_listed(self):
+        game = Game.objects.create(
+            code="654321", host=self.host, question_set=self.question_set
+        )
+        joined = self.client.post(
+            f"/api/guest/games/{game.code}/join",
+            data=json.dumps({"nickname": "Rayo", "avatar_color": "#005CBC"}),
+            content_type="application/json",
+        )
+        self.assertEqual(joined.status_code, 200)
+        self.assertEqual(joined.json()["avatar_color"], "#005cbc")
+        token = joined.json()["token"]
+
+        default = self.client.post(
+            f"/api/guest/games/{game.code}/join",
+            data=json.dumps({"nickname": "Sin color"}),
+            content_type="application/json",
+        )
+        self.assertEqual(default.json()["avatar_color"], "#46178f")
+
+        invalid = self.client.post(
+            f"/api/guest/games/{game.code}/join",
+            data=json.dumps({"nickname": "Malo", "avatar_color": "red"}),
+            content_type="application/json",
+        )
+        self.assertEqual(invalid.status_code, 422)
+
+        rows = self.client.get(
+            f"/api/host/games/{game.code}/participants", **self.host_headers()
+        ).json()
+        colors = {row["nickname"]: row["avatar_color"] for row in rows}
+        self.assertEqual(colors, {"Rayo": "#005cbc", "Sin color": "#46178f"})
+
+        me = self.client.get(
+            f"/api/guest/games/{game.code}/me",
+            HTTP_AUTHORIZATION=f"Bearer {token}",
+        ).json()
+        self.assertEqual(me["avatar_color"], "#005cbc")
+
+    def test_game_history_rows_include_accuracy(self):
+        game = Game.objects.create(
+            code="111222",
+            host=self.host,
+            question_set=self.question_set,
+            status=GameStatus.FINISHED,
+        )
+        options = list(self.question.options.all())
+        for nickname, correct in (("Ana", True), ("Beto", True), ("Caro", False)):
+            participant, _ = create_guest(game, nickname)
+            answer = GameAnswer.objects.create(
+                participant=participant,
+                question=self.question,
+                elapsed_ms=1000,
+                is_correct=correct,
+            )
+            answer.selected_options.set([options[0 if correct else 1]])
+        Game.objects.create(
+            code="333444", host=self.host, question_set=self.question_set
+        )
+
+        rows = self.client.get(
+            "/api/host/games?status=2", **self.host_headers()
+        ).json()["items"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["participant_count"], 3)
+        self.assertEqual(rows[0]["question_count"], 1)
+        self.assertAlmostEqual(rows[0]["accuracy"], 2 / 3)
+
+        lobby = self.client.get(
+            "/api/host/games?status=0", **self.host_headers()
+        ).json()["items"]
+        self.assertEqual(lobby[0]["accuracy"], 0.0)

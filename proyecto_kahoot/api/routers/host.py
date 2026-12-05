@@ -1,11 +1,13 @@
 import secrets
 
-from django.db.models import Count
+from django.db import transaction
+from django.db.models import Count, Q
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
-from ninja import Router
+from ninja import File, Router
 from ninja.errors import HttpError
+from ninja.files import UploadedFile
 
 from restapi.custom_types import GameStatus, QuestionSetVisibility
 from restapi.models import Game, Question, QuestionSet
@@ -32,6 +34,7 @@ from ..services import (
     build_leaderboard,
     bulk_replace_questions,
     create_question,
+    delete_image_files,
     delete_question,
     duplicate_question,
     duplicate_question_set,
@@ -47,8 +50,10 @@ from ..services import (
     paginate_queryset,
     question_result,
     reindex_questions,
+    remove_question_image,
     serialize_question,
     serialize_question_set_detail,
+    set_question_image,
     update_question as update_question_record,
 )
 
@@ -135,7 +140,11 @@ def delete_question_set(request, set_id: int):
     question_set = owned_question_set(request, set_id)
     if question_set.games.exists():
         raise HttpError(409, "Cannot delete a set that has games")
-    question_set.delete()
+    with transaction.atomic():
+        delete_image_files(
+            question_set.questions.exclude(image="").values_list("image", flat=True)
+        )
+        question_set.delete()
     return HttpResponse(status=204)
 
 
@@ -191,6 +200,30 @@ def remove_question(request, set_id: int, question_id: int):
 
 
 @host_router.post(
+    "/question-sets/{set_id}/questions/{question_id}/image",
+    response=QuestionOut,
+)
+def upload_question_image(
+    request, set_id: int, question_id: int, image: File[UploadedFile]
+):
+    question = owned_question(request, set_id, question_id)
+    ensure_questions_editable(question.question_set)
+    set_question_image(question, image)
+    return serialize_question(question)
+
+
+@host_router.delete(
+    "/question-sets/{set_id}/questions/{question_id}/image",
+    response=QuestionOut,
+)
+def delete_question_image(request, set_id: int, question_id: int):
+    question = owned_question(request, set_id, question_id)
+    ensure_questions_editable(question.question_set)
+    remove_question_image(question)
+    return serialize_question(question)
+
+
+@host_router.post(
     "/question-sets/{set_id}/questions/{question_id}/duplicate",
     response=QuestionOut,
 )
@@ -241,6 +274,12 @@ def list_games(
         .annotate(
             question_count=Count("question_set__questions", distinct=True),
             participant_count=Count("participants", distinct=True),
+            answer_count=Count("participants__answers", distinct=True),
+            correct_answer_count=Count(
+                "participants__answers",
+                filter=Q(participants__answers__is_correct=True),
+                distinct=True,
+            ),
         )
     )
     if status is not None:

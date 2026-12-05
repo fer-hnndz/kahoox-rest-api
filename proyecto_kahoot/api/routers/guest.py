@@ -59,10 +59,13 @@ def join_game(request, game_code: str, payload: JoinIn):
     ).exists():
         raise HttpError(409, "Nickname is already taken in this game")
 
-    participant, token = create_guest(game, payload.nickname)
+    participant, token = create_guest(
+        game, payload.nickname, payload.avatar_color
+    )
     return {
         "participant_id": participant.id,
         "nickname": participant.nickname,
+        "avatar_color": participant.avatar_color,
         "token": token,
         "game_title": game.question_set.title,
         "question_count": game.question_set.questions.count(),
@@ -205,6 +208,7 @@ def guest_me(request, game_code: str):
     return {
         "participant_id": stats["participant_id"],
         "nickname": stats["nickname"],
+        "avatar_color": stats["avatar_color"],
         "score": stats["score"],
         "streak": stats["streak"],
         "rank": stats["rank"],

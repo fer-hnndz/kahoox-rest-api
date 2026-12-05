@@ -7,6 +7,8 @@ from restapi.models import QuestionOption, QuestionSet
 
 class QuestionSetIn(Schema):
     title: str = Field(min_length=10, max_length=150)
+    subject: str = Field(default="", max_length=80)
+    description: str = Field(default="", max_length=500)
     visibility: int = Field(default=int(QuestionSetVisibility.DRAFT), ge=0, le=2)
     shuffle_questions: bool = False
     shuffle_options: bool = False
@@ -15,6 +17,8 @@ class QuestionSetIn(Schema):
 
 class QuestionSetUpdateIn(Schema):
     title: str | None = Field(default=None, min_length=10, max_length=150)
+    subject: str | None = Field(default=None, max_length=80)
+    description: str | None = Field(default=None, max_length=500)
     visibility: int | None = Field(default=None, ge=0, le=2)
     shuffle_questions: bool | None = None
     shuffle_options: bool | None = None
@@ -27,6 +31,8 @@ class QuestionSetOut(ModelSchema):
         fields = [
             "id",
             "title",
+            "subject",
+            "description",
             "visibility",
             "shuffle_questions",
             "shuffle_options",
@@ -58,12 +64,15 @@ class QuestionOut(Schema):
     text: str
     question_type: int
     time_limit_seconds: int
+    image_url: str | None = None
     options: list[OptionOut]
 
 
 class QuestionSetDetailOut(Schema):
     id: int
     title: str
+    subject: str
+    description: str
     visibility: int
     base_points: int
     questions: list[QuestionOut]
@@ -96,11 +105,14 @@ class PublicQuestionOut(Schema):
     text: str
     question_type: int
     time_limit_seconds: int
+    image_url: str | None = None
     options: list[PublicOptionOut]
 
 
 class PublicQuestionSetOut(Schema):
     id: int
     title: str
+    subject: str
+    description: str
     base_points: int
     questions: list[PublicQuestionOut]

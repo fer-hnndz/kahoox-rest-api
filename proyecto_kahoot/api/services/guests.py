@@ -15,6 +15,7 @@ def participant_stats(participant):
     return {
         "participant_id": participant.id,
         "nickname": participant.nickname,
+        "avatar_color": participant.avatar_color,
         "score": participant.score,
         "streak": participant.streak,
         "rank": row["rank"],

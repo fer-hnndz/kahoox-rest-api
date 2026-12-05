@@ -159,6 +159,11 @@ USE_TZ = True
 
 STATIC_URL = "static/"
 
+# Uploaded files (question images). Served under /api/ so the front proxy reaches them.
+MEDIA_URL = "/api/media/"
+MEDIA_ROOT = BASE_DIR / "media"
+QUESTION_IMAGE_MAX_BYTES = 5 * 1024 * 1024
+
 
 # Email
 # https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration

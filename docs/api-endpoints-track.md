@@ -1,6 +1,6 @@
 # Kahoox REST API — Track de endpoints
 
-Actualizado: 2026-12-02
+Actualizado: 2026-12-05
 
 **Leyenda**
 
@@ -55,9 +55,11 @@ Actualizado: 2026-12-02
 - [x] **11. `POST /api/host/question-sets/{set_id}/duplicate`** — duplica set y preguntas. **P1**
 - [x] **12. `POST /api/host/question-sets/{set_id}/questions/{question_id}/duplicate`** — duplica pregunta. **P1**
 - [x] **13. `PUT /api/host/question-sets/{set_id}/questions`** — reemplazo masivo atómico. **P1**
-- [ ] **14. Imagen de pregunta** — subida/borrado multipart. **P2**
+- [x] **14. `POST/DELETE /api/host/question-sets/{set_id}/questions/{question_id}/image`** — subida multipart (campo `image`), PNG/JPG/GIF/WEBP detectado por contenido, máx. 5 MB (413/415), 409 si el set tiene partidas iniciadas. `image_url` en `QuestionOut` y en el detalle público. Storage local en `MEDIA_ROOT`, servido en `/api/media/` solo con `DEBUG`. **P2**
 - [x] **15. `POST /api/host/question-sets/{set_id}/publish` + `unpublish`** — azúcar sobre `visibility`. **P2**
 - [ ] **16. `GET /api/host/question-sets/{set_id}/stats`** — dashboard de uso/precisión. **P2**
+
+- [x] **Materia y descripción** — `subject` (≤80) y `description` (≤500), opcionales, en create/PATCH/detalle/listado/duplicar.
 
 **Reglas actuales**
 
@@ -70,7 +72,7 @@ Actualizado: 2026-12-02
 
 ## 3. Partidas — lado docente
 
-- [x] **17. `GET /api/host/games`** — filtros `status`, `set_id`, paginación. **P0**
+- [x] **17. `GET /api/host/games`** — filtros `status`, `set_id`, paginación; cada fila trae `accuracy` (aciertos/respuestas). **P0**
 - [ ] **18. `GET /api/host/games/{game_code}`** — estado vivo del host (`phase`, `current_question`, `deadline`). **P0 — diferido al store de estado**
 - [x] **19. `GET /api/host/games/{game_code}/participants`** — ranking, score, streak, answered_count, accuracy. **P0**
 - [ ] **20. `POST /api/host/games/{game_code}/next`** — abrir siguiente pregunta. **P0 — diferido**
@@ -107,6 +109,7 @@ Actualizado: 2026-12-02
 **Cambios de comportamiento**
 
 - [x] `POST /join`: devuelve `game_title`, `question_count`, `status`; nickname único por partida → 409.
+- [x] `POST /join` acepta `avatar_color` (`#rrggbb`, default `#46178f`); se devuelve en join, `me`, `summary`, participantes y leaderboards.
 - [ ] `POST /answers`: validar que sea la pregunta abierta y usar `question_started_at` del estado vivo; hoy usa el horario calculado.
 - [x] Leaderboards: `rank`, `accuracy`, `answered_count`.
 - [ ] `GET /state`: dejar de derivar `current_index` de las respuestas del participante; usar el índice del juego.
@@ -141,7 +144,7 @@ Actualizado: 2026-12-02
 3. #18 detalle de partida del host y #34–#36 pregunta/estado del guest.
 4. #42 reconnect (opcional; el token ya alcanza).
 5. #3/#4 forgot/reset password.
-6. #14 imágenes, #16 stats de set, #28 restart, #30 kick, #32 pausa.
+6. #16 stats de set, #28 restart, #30 kick, #32 pausa.
 7. #43–#46 WebSocket/SSE.
 
 ## Decisiones pendientes
@@ -149,5 +152,5 @@ Actualizado: 2026-12-02
 - `DELETE /api/auth/me`: desactivar vs borrar.
 - Nickname único: hoy chequeo en aplicación; evaluar constraint DB `(game, nickname)`.
 - `previous_rank`: snapshot en el store o calcular solo rank actual.
-- Imágenes: storage local vs S3.
+- Imágenes: hoy storage local; en producción falta servir `MEDIA_ROOT` (o pasar a S3).
 - Realtime: Channels vs SSE vs polling.

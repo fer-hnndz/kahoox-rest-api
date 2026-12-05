@@ -12,13 +12,18 @@ class GamePublicOut(Schema):
     can_join: bool
 
 
+AVATAR_COLOR_PATTERN = r"^#[0-9a-fA-F]{6}$"
+
+
 class JoinIn(Schema):
     nickname: str = Field(min_length=1, max_length=80)
+    avatar_color: str | None = Field(default=None, pattern=AVATAR_COLOR_PATTERN)
 
 
 class JoinOut(Schema):
     participant_id: int
     nickname: str
+    avatar_color: str
     token: str
     game_title: str
     question_count: int
@@ -52,6 +57,7 @@ class GuestAnswerResultOut(Schema):
 class LeaderboardRow(Schema):
     id: int
     nickname: str
+    avatar_color: str
     score: int
     streak: int
     rank: int
@@ -62,6 +68,7 @@ class LeaderboardRow(Schema):
 class GuestMeOut(Schema):
     participant_id: int
     nickname: str
+    avatar_color: str
     score: int
     streak: int
     rank: int
@@ -71,6 +78,7 @@ class GuestMeOut(Schema):
 class GuestSummaryOut(Schema):
     participant_id: int
     nickname: str
+    avatar_color: str
     score: int
     streak: int
     rank: int

@@ -6,6 +6,9 @@ from django.db import models
 from restapi.custom_types import GameStatus, QuestionSetVisibility, QuestionType
 
 
+DEFAULT_AVATAR_COLOR = "#46178f"
+
+
 class TimeStampedModel(models.Model):
     created_at = models.DateTimeField("Created At", auto_now_add=True)
     updated_at = models.DateTimeField("Updated At", auto_now=True)
@@ -42,6 +45,8 @@ class QuestionSet(TimeStampedModel):
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="question_sets"
     )
     title = models.CharField(max_length=150, validators=[MinLengthValidator(10)])
+    subject = models.CharField(max_length=80, blank=True, default="")
+    description = models.CharField(max_length=500, blank=True, default="")
     visibility = models.IntegerField(
         choices=QuestionSetVisibility.choices, default=QuestionSetVisibility.DRAFT
     )
@@ -63,6 +68,7 @@ class Question(TimeStampedModel):
         choices=QuestionType.choices, default=QuestionType.SINGLE_CHOICE
     )
     time_limit_seconds = models.PositiveIntegerField(default=20)
+    image = models.FileField(upload_to="questions/", blank=True, default="")
 
     class Meta:
         ordering = ["idx"]
@@ -123,6 +129,7 @@ class GameParticipant(TimeStampedModel):
     )
     token_hash = models.CharField(max_length=64)
     nickname = models.CharField(max_length=80)
+    avatar_color = models.CharField(max_length=7, default=DEFAULT_AVATAR_COLOR)
     score = models.IntegerField(default=0)
     streak = models.PositiveIntegerField(default=0)
 

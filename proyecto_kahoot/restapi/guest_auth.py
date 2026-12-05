@@ -1,15 +1,16 @@
 import hashlib
 import secrets
 
-from restapi.models import GameParticipant
+from restapi.models import DEFAULT_AVATAR_COLOR, GameParticipant
 
 
-def create_guest(game, nickname):
+def create_guest(game, nickname, avatar_color=None):
     """Create a guest participant and return (participant, raw_token)."""
     raw_token = secrets.token_urlsafe(32)
     participant = GameParticipant.objects.create(
         game=game,
         nickname=nickname,
+        avatar_color=(avatar_color or DEFAULT_AVATAR_COLOR).lower(),
         token_hash=hashlib.sha256(raw_token.encode()).hexdigest(),
     )
     return participant, raw_token

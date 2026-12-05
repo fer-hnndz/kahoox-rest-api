@@ -37,6 +37,7 @@ class GameListRow(Schema):
     question_set_title: str
     question_count: int
     participant_count: int
+    accuracy: float
     started_at: datetime | None
     finished_at: datetime | None
 
@@ -51,6 +52,7 @@ class GamePage(Schema):
 class HostParticipantRow(Schema):
     id: int
     nickname: str
+    avatar_color: str
     score: int
     streak: int
     rank: int
