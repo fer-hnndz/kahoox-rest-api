@@ -4,6 +4,8 @@ from ninja import ModelSchema, Schema
 
 from restapi.models import Game
 
+from .question_sets import QuestionOut
+
 
 class GameOut(ModelSchema):
     class Meta:
@@ -20,14 +22,20 @@ class GameOut(ModelSchema):
 
 class GameStateOut(Schema):
     status: int
+    phase: str
     current_index: int | None
     current_question_id: int | None
+    question_started_at: datetime | None
+    deadline: datetime | None
     question_count: int
     answered_count: int
     score: int
     streak: int
     rank: int
     participant_count: int
+
+
+
 
 
 class GameListRow(Schema):
@@ -58,6 +66,28 @@ class HostParticipantRow(Schema):
     rank: int
     answered_count: int
     accuracy: float
+
+
+class HostGameStateOut(Schema):
+    code: str
+    status: int
+    phase: str
+    current_index: int | None
+    current_question_id: int | None
+    question_started_at: datetime | None
+    deadline: datetime | None
+    revealed: bool
+    question_count: int
+    question_set_title: str
+    participant_count: int
+    current_question: QuestionOut | None = None
+    leaderboard: list[HostParticipantRow] = []
+
+
+class QuestionRevealOut(Schema):
+    question_id: int
+    correct_option_ids: list[int]
+    leaderboard: list[HostParticipantRow]
 
 
 class GameLeaderboardOut(Schema):

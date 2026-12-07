@@ -70,6 +70,7 @@ AUTH_USER_MODEL = "restapi.User"
 # Application definition
 
 INSTALLED_APPS = [
+    "daphne",
     "corsheaders",
     "ninja",
     "django.contrib.admin",
@@ -110,6 +111,12 @@ TEMPLATES = [
 ]
 
 WSGI_APPLICATION = "backend.wsgi.application"
+ASGI_APPLICATION = "backend.asgi.application"
+
+# Single-process realtime. Swap to channels_redis when running multiple workers.
+CHANNEL_LAYERS = {
+    "default": {"BACKEND": "channels.layers.InMemoryChannelLayer"}
+}
 
 
 # Database

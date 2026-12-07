@@ -13,23 +13,33 @@ from restapi.custom_types import GameStatus, QuestionSetVisibility
 from restapi.models import Game, Question, QuestionSet
 
 from ..authentication import HostTokenAuth
+from ..realtime import (
+    broadcast_game,
+    correct_option_ids,
+    host_game_state,
+    leaderboard_payload,
+    question_event_payload,
+)
 from ..schemas import (
     GameLeaderboardOut,
     GameOut,
     GamePage,
     GameResultsOut,
+    HostGameStateOut,
     HostParticipantRow,
     QuestionBulkIn,
     QuestionIn,
     QuestionOrderIn,
     QuestionOut,
     QuestionResultOut,
+    QuestionRevealOut,
     QuestionSetDetailOut,
     QuestionSetIn,
     QuestionSetOut,
     QuestionSetPage,
     QuestionSetUpdateIn,
 )
+from ..state import game_state_store
 from ..services import (
     build_leaderboard,
     bulk_replace_questions,
@@ -293,6 +303,120 @@ def list_games(
     }
 
 
+def _broadcast_question_opened(game, state):
+    question = get_object_or_404(Question, pk=state.current_question_id)
+    broadcast_game(
+        game.code,
+        "question_opened",
+        question_event_payload(question, state, include_correct=True),
+        question_event_payload(question, state, include_correct=False),
+    )
+
+
+@host_router.get("/games/{game_code}", response=HostGameStateOut)
+def get_host_game(request, game_code: str):
+    return host_game_state(owned_game(request, game_code))
+
+
+@host_router.post("/games/{game_code}/next", response=HostGameStateOut)
+def next_question(request, game_code: str):
+    game = owned_game(request, game_code)
+    if game.status != GameStatus.RUNNING:
+        raise HttpError(409, "Game is not running")
+
+    state = game_state_store.ensure(game)
+    next_index = 0 if state.current_index is None else state.current_index + 1
+    if next_index >= len(state.question_order):
+        raise HttpError(409, "There are no more questions")
+
+    state = game_state_store.open_question(game, next_index)
+    _broadcast_question_opened(game, state)
+    return host_game_state(game)
+
+
+@host_router.post(
+    "/games/{game_code}/questions/{question_id}/open",
+    response=HostGameStateOut,
+)
+def open_question(request, game_code: str, question_id: int):
+    game = owned_game(request, game_code)
+    if game.status != GameStatus.RUNNING:
+        raise HttpError(409, "Game is not running")
+
+    state = game_state_store.ensure(game)
+    if question_id not in state.question_order:
+        raise HttpError(404, "Question is not part of this game")
+
+    state = game_state_store.open_question(
+        game, state.question_order.index(question_id)
+    )
+    _broadcast_question_opened(game, state)
+    return host_game_state(game)
+
+
+@host_router.post(
+    "/games/{game_code}/questions/{question_id}/close",
+    response=HostGameStateOut,
+)
+def close_question(request, game_code: str, question_id: int):
+    game = owned_game(request, game_code)
+    state = game_state_store.ensure(game)
+    if state.current_question_id != question_id:
+        raise HttpError(409, "That question is not open")
+
+    state = game_state_store.close(game.code)
+    broadcast_game(
+        game.code,
+        "question_closed",
+        {"state": state.snapshot()},
+    )
+    broadcast_game(
+        game.code,
+        "leaderboard_updated",
+        leaderboard_payload(game),
+    )
+    return host_game_state(game)
+
+
+@host_router.post(
+    "/games/{game_code}/questions/{question_id}/reveal",
+    response=QuestionRevealOut,
+)
+def reveal_question(request, game_code: str, question_id: int):
+    game = owned_game(request, game_code)
+    state = game_state_store.ensure(game)
+    if state.current_question_id != question_id:
+        raise HttpError(409, "That question is not open")
+
+    question = get_object_or_404(
+        Question, pk=question_id, question_set=game.question_set
+    )
+    state = game_state_store.reveal(game.code)
+    correct_ids = correct_option_ids(question)
+    rows = build_leaderboard(game)
+
+    broadcast_game(
+        game.code,
+        "question_revealed",
+        {
+            "state": state.snapshot(),
+            "question_id": question.id,
+            "correct_option_ids": correct_ids,
+            "leaderboard": rows,
+        },
+    )
+    broadcast_game(
+        game.code,
+        "leaderboard_updated",
+        {"leaderboard": rows},
+    )
+    return {
+        "question_id": question.id,
+        "correct_option_ids": correct_ids,
+        "leaderboard": rows,
+    }
+
+
 @host_router.get(
     "/games/{game_code}/participants", response=list[HostParticipantRow]
 )
@@ -346,12 +470,20 @@ def close_game(request, game_code: str):
     game.status = GameStatus.FINISHED
     game.finished_at = timezone.now()
     game.save(update_fields=["status", "finished_at"])
+
+    game_state_store.ensure(game)
+    state = game_state_store.finish(game.code)
+    broadcast_game(
+        game.code, "game_finished", {"state": state.snapshot()}
+    )
     return game
 
 
 @host_router.delete("/games/{game_code}")
 def delete_game(request, game_code: str):
-    owned_game(request, game_code).delete()
+    game = owned_game(request, game_code)
+    game_state_store.delete(game.code)
+    game.delete()
     return HttpResponse(status=204)
 
 
@@ -370,7 +502,7 @@ def export_game_results(request, game_code: str):
 @host_router.post("/games", response=GameOut)
 def create_game(request, set_id: int):
     question_set = owned_question_set(request, set_id)
-    return Game.objects.create(
+    game = Game.objects.create(
         code=generate_game_code(),
         host=request.user,
         question_set=question_set,
@@ -378,6 +510,8 @@ def create_game(request, set_id: int):
         shuffle_options=question_set.shuffle_options,
         base_points=question_set.base_points,
     )
+    game_state_store.ensure(game)
+    return game
 
 
 @host_router.post("/games/{game_code}/start", response=GameOut)
@@ -396,6 +530,12 @@ def start_game(request, game_code: str):
     game.status = GameStatus.RUNNING
     game.started_at = timezone.now()
     game.save(update_fields=["question_order", "status", "started_at"])
+
+    state = game_state_store.start(game, order)
+    broadcast_game(
+        game.code, "game_started", {"state": state.snapshot()}
+    )
+    _broadcast_question_opened(game, state)
     return game
 
 
@@ -408,4 +548,10 @@ def finish_game(request, game_code: str):
     game.status = GameStatus.FINISHED
     game.finished_at = timezone.now()
     game.save(update_fields=["status", "finished_at"])
+
+    game_state_store.ensure(game)
+    state = game_state_store.finish(game.code)
+    broadcast_game(
+        game.code, "game_finished", {"state": state.snapshot()}
+    )
     return game

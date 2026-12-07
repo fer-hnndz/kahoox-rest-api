@@ -1,5 +1,3 @@
-from datetime import timedelta
-
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from ninja import Router
@@ -10,6 +8,7 @@ from restapi.guest_auth import create_guest
 from restapi.models import Game, GameAnswer, GameParticipant, Question
 
 from ..authentication import GuestToken, resolve_participant
+from ..realtime import broadcast_game, guest_question_payload
 from ..schemas import (
     AnswerIn,
     AnswerOut,
@@ -17,6 +16,7 @@ from ..schemas import (
     GameStateOut,
     GuestAnswerResultOut,
     GuestMeOut,
+    GuestQuestionOut,
     GuestSummaryOut,
     JoinIn,
     JoinOut,
@@ -29,9 +29,9 @@ from ..services import (
     calculate_result,
     paginate_list,
     participant_stats,
-    question_started_at,
     save_answer,
 )
+from ..state import game_state_store
 
 
 guest_router = Router(tags=["guest"])
@@ -49,6 +49,50 @@ def game_info(request, game_code: str):
     }
 
 
+@guest_router.get(
+    "/games/{game_code}/questions/current",
+    response=GuestQuestionOut,
+    auth=GuestToken(),
+)
+def current_question(request, game_code: str):
+    game = get_object_or_404(Game, code=game_code)
+    resolve_participant(game, request)
+    state = game_state_store.ensure(game)
+    if state.current_question_id is None:
+        raise HttpError(404, "There is no open question")
+
+    question = get_object_or_404(
+        Question,
+        pk=state.current_question_id,
+        question_set=game.question_set,
+    )
+    return guest_question_payload(question, state)
+
+
+@guest_router.get(
+    "/games/{game_code}/questions/{question_id}",
+    response=GuestQuestionOut,
+    auth=GuestToken(),
+)
+def question_by_id(request, game_code: str, question_id: int):
+    game = get_object_or_404(Game, code=game_code)
+    resolve_participant(game, request)
+    state = game_state_store.ensure(game)
+    if question_id not in state.question_order:
+        raise HttpError(404, "Question is not part of this game")
+    if (
+        game.status != GameStatus.FINISHED
+        and question_id != state.current_question_id
+    ):
+        raise HttpError(409, "That question is not open")
+
+    question = get_object_or_404(
+        Question, pk=question_id, question_set=game.question_set
+    )
+    index = state.question_order.index(question_id)
+    return guest_question_payload(question, state, index=index)
+
+
 @guest_router.post("/games/{game_code}/join", response=JoinOut)
 def join_game(request, game_code: str, payload: JoinIn):
     game = get_object_or_404(Game, code=game_code)
@@ -61,6 +105,18 @@ def join_game(request, game_code: str, payload: JoinIn):
 
     participant, token = create_guest(
         game, payload.nickname, payload.avatar_color
+    )
+    broadcast_game(
+        game.code,
+        "participant_joined",
+        {
+            "participant": {
+                "id": participant.id,
+                "nickname": participant.nickname,
+                "avatar_color": participant.avatar_color,
+            },
+            "participant_count": game.participants.count(),
+        },
     )
     return {
         "participant_id": participant.id,
@@ -80,8 +136,13 @@ def submit_answer(request, game_code: str, payload: AnswerIn):
 
     if game.status != GameStatus.RUNNING:
         raise HttpError(409, "This game is not running")
-    if not game.started_at or payload.question_id not in game.question_order:
-        raise HttpError(400, "That question is not part of this game")
+
+    state = game_state_store.ensure(game)
+    if (
+        state.phase != "question"
+        or state.current_question_id != payload.question_id
+    ):
+        raise HttpError(409, "That question is not open")
 
     question = get_object_or_404(
         Question, pk=payload.question_id, question_set=game.question_set
@@ -91,11 +152,10 @@ def submit_answer(request, game_code: str, payload: AnswerIn):
     if not selected_ids or not selected_ids <= {option.id for option in options}:
         raise HttpError(422, "Selected options do not belong to this question")
 
-    started_at = question_started_at(game, question.id)
-    deadline = started_at + timedelta(seconds=question.time_limit_seconds)
     now = timezone.now()
-    if now > deadline:
+    if state.deadline is not None and now > state.deadline:
         raise HttpError(408, "The answer window is closed")
+    started_at = state.question_started_at or now
     server_elapsed_ms = max(0, int((now - started_at).total_seconds() * 1000))
 
     existing = GameAnswer.objects.filter(
@@ -120,6 +180,11 @@ def submit_answer(request, game_code: str, payload: AnswerIn):
         is_correct,
         points,
         streak_after,
+    )
+    broadcast_game(
+        game.code,
+        "leaderboard_updated",
+        {"leaderboard": build_leaderboard(game)},
     )
 
     return {
@@ -169,27 +234,17 @@ def answer_result(request, game_code: str, question_id: int):
 def game_state(request, game_code: str):
     game = get_object_or_404(Game, code=game_code)
     participant = resolve_participant(game, request)
-    order = game.question_order
-    current_index = None
-    if game.status == GameStatus.RUNNING and order:
-        answered_ids = set(participant.answers.values_list("question_id", flat=True))
-        current_index = next(
-            (
-                i
-                for i, question_id in enumerate(order)
-                if question_id not in answered_ids
-            ),
-            None,
-        )
+    state = game_state_store.ensure(game)
 
     stats = participant_stats(participant)
     return {
         "status": game.status,
-        "current_index": current_index,
-        "current_question_id": (
-            order[current_index] if current_index is not None else None
-        ),
-        "question_count": len(order),
+        "phase": state.phase,
+        "current_index": state.current_index,
+        "current_question_id": state.current_question_id,
+        "question_started_at": state.question_started_at,
+        "deadline": state.deadline,
+        "question_count": len(state.question_order),
         "answered_count": participant.answers.count(),
         "score": participant.score,
         "streak": participant.streak,

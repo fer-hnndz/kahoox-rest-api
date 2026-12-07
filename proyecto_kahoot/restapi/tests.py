@@ -955,6 +955,152 @@ class DiscoveryAndPaginationTests(TestCase):
         self.assertEqual(response.status_code, 404)
 
 
+class LiveGameTests(TestCase):
+    def setUp(self):
+        self.host = User.objects.create_user(
+            username="host_user_123",
+            password="password123",
+            display_name="Host User 123",
+        )
+        self.host_token = create_host_token(self.host)
+        self.question_set = QuestionSet.objects.create(
+            author=self.host, title="Live quiz title"
+        )
+        self.q1 = self.make_question(0, "First live question?")
+        self.q2 = self.make_question(1, "Second live question?")
+        self.game = Game.objects.create(
+            code="123456", host=self.host, question_set=self.question_set
+        )
+        self.participant, self.guest_token = create_guest(
+            self.game, "Ana"
+        )
+
+    def make_question(self, idx, text):
+        question = Question.objects.create(
+            question_set=self.question_set, idx=idx, text=text
+        )
+        QuestionOption.objects.create(
+            question=question, idx=0, label="Correct", is_correct=True
+        )
+        QuestionOption.objects.create(
+            question=question, idx=1, label="Wrong", is_correct=False
+        )
+        return question
+
+    def host_headers(self):
+        return {"HTTP_AUTHORIZATION": f"Bearer {self.host_token}"}
+
+    def guest_headers(self):
+        return {"HTTP_AUTHORIZATION": f"Bearer {self.guest_token}"}
+
+    def start(self):
+        response = self.client.post(
+            f"/api/host/games/{self.game.code}/start", **self.host_headers()
+        )
+        self.assertEqual(response.status_code, 200)
+
+    def test_start_opens_first_question_for_host_and_guest(self):
+        self.start()
+
+        host_state = self.client.get(
+            f"/api/host/games/{self.game.code}", **self.host_headers()
+        )
+        self.assertEqual(host_state.status_code, 200)
+        self.assertEqual(host_state.json()["phase"], "question")
+        self.assertEqual(host_state.json()["current_index"], 0)
+        self.assertEqual(
+            host_state.json()["current_question"]["id"], self.q1.id
+        )
+        self.assertIn(
+            "is_correct",
+            host_state.json()["current_question"]["options"][0],
+        )
+
+        guest_state = self.client.get(
+            f"/api/guest/games/{self.game.code}/state", **self.guest_headers()
+        )
+        self.assertEqual(guest_state.status_code, 200)
+        self.assertEqual(guest_state.json()["phase"], "question")
+        self.assertIsNotNone(guest_state.json()["deadline"])
+
+    def test_next_close_reveal_and_finish(self):
+        self.start()
+
+        next_response = self.client.post(
+            f"/api/host/games/{self.game.code}/next", **self.host_headers()
+        )
+        self.assertEqual(next_response.status_code, 200)
+        self.assertEqual(next_response.json()["current_index"], 1)
+
+        no_more = self.client.post(
+            f"/api/host/games/{self.game.code}/next", **self.host_headers()
+        )
+        self.assertEqual(no_more.status_code, 409)
+
+        closed = self.client.post(
+            f"/api/host/games/{self.game.code}/questions/{self.q2.id}/close",
+            **self.host_headers(),
+        )
+        self.assertEqual(closed.status_code, 200)
+        self.assertEqual(closed.json()["phase"], "closed")
+
+        revealed = self.client.post(
+            f"/api/host/games/{self.game.code}/questions/{self.q2.id}/reveal",
+            **self.host_headers(),
+        )
+        self.assertEqual(revealed.status_code, 200)
+        self.assertEqual(
+            len(revealed.json()["correct_option_ids"]), 1
+        )
+
+        finished = self.client.post(
+            f"/api/host/games/{self.game.code}/finish", **self.host_headers()
+        )
+        self.assertEqual(finished.status_code, 200)
+
+        host_state = self.client.get(
+            f"/api/host/games/{self.game.code}", **self.host_headers()
+        )
+        self.assertEqual(host_state.json()["phase"], "finished")
+
+    def test_guest_current_question_hides_correctness(self):
+        self.start()
+
+        response = self.client.get(
+            f"/api/guest/games/{self.game.code}/questions/current",
+            **self.guest_headers(),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["id"], self.q1.id)
+        self.assertIsNotNone(body["deadline"])
+        self.assertNotIn("is_correct", body["options"][0])
+
+    def test_answers_are_rejected_after_close(self):
+        self.start()
+        self.client.post(
+            f"/api/host/games/{self.game.code}/questions/{self.q1.id}/close",
+            **self.host_headers(),
+        )
+
+        response = self.client.post(
+            f"/api/guest/games/{self.game.code}/answers",
+            data=json.dumps(
+                {
+                    "question_id": self.q1.id,
+                    "option_ids": [
+                        self.q1.options.get(is_correct=True).id
+                    ],
+                }
+            ),
+            content_type="application/json",
+            **self.guest_headers(),
+        )
+
+        self.assertEqual(response.status_code, 409)
+
+
 class AuthEndpointTests(TestCase):
     def post_json(self, path, payload):
         return self.client.post(
