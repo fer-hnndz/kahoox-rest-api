@@ -165,6 +165,7 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/6.1/howto/static-files/
 
 STATIC_URL = "static/"
+STATIC_ROOT = BASE_DIR / "staticfiles"
 
 # Uploaded files (question images). Served under /api/ so the front proxy reaches them.
 MEDIA_URL = "/api/media/"
