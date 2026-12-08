@@ -1433,3 +1433,21 @@ class PersistenceFieldsTests(TestCase):
             "/api/host/games?status=2", **self.host_headers()
         ).json()["items"]
         self.assertEqual([row["code"] for row in rows], codes[::-1])
+
+    def test_nickname_uniqueness_ignores_case_with_accents(self):
+        game = Game.objects.create(
+            code="555666", host=self.host, question_set=self.question_set
+        )
+        first = self.client.post(
+            f"/api/guest/games/{game.code}/join",
+            data=json.dumps({"nickname": "Lucía"}),
+            content_type="application/json",
+        )
+        self.assertEqual(first.status_code, 200)
+        for nickname in ("LUCÍA", "lucía", " Lucía "):
+            again = self.client.post(
+                f"/api/guest/games/{game.code}/join",
+                data=json.dumps({"nickname": nickname}),
+                content_type="application/json",
+            )
+            self.assertEqual(again.status_code, 409, nickname)

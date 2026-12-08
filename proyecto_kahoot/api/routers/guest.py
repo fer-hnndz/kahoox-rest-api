@@ -54,9 +54,12 @@ def join_game(request, game_code: str, payload: JoinIn):
     game = get_object_or_404(Game, code=game_code)
     if game.status != GameStatus.LOBBY:
         raise HttpError(409, "This game is not accepting players")
-    if GameParticipant.objects.filter(
-        game=game, nickname__iexact=payload.nickname
-    ).exists():
+    # SQLite's iexact only folds ASCII, so "LUCÍA" would not match "Lucía".
+    wanted = payload.nickname.strip().casefold()
+    taken = GameParticipant.objects.filter(game=game).values_list(
+        "nickname", flat=True
+    )
+    if any(nickname.strip().casefold() == wanted for nickname in taken):
         raise HttpError(409, "Nickname is already taken in this game")
 
     participant, token = create_guest(
