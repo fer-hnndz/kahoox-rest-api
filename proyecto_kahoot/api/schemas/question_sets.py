@@ -26,6 +26,8 @@ class QuestionSetUpdateIn(Schema):
 
 
 class QuestionSetOut(ModelSchema):
+    question_count: int = 0
+
     class Meta:
         model = QuestionSet
         fields = [
@@ -52,6 +54,13 @@ class QuestionIn(Schema):
     options: list[OptionIn]
 
 
+class QuestionUpdateIn(Schema):
+    text: str | None = Field(default=None, min_length=3, max_length=500)
+    question_type: int | None = Field(default=None, ge=1, le=3)
+    time_limit_seconds: int | None = Field(default=None, ge=5, le=300)
+    options: list[OptionIn] | None = None
+
+
 class OptionOut(ModelSchema):
     class Meta:
         model = QuestionOption
@@ -74,6 +83,8 @@ class QuestionSetDetailOut(Schema):
     subject: str
     description: str
     visibility: int
+    shuffle_questions: bool
+    shuffle_options: bool
     base_points: int
     questions: list[QuestionOut]
 

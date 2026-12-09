@@ -1,0 +1,14 @@
+.git
+.gitignore
+.venv
+__pycache__
+*.py[cod]
+.env
+*.sqlite3
+
+proyecto_kahoot/media
+proyecto_kahoot/staticfiles
+
+.pytest_cache
+.mypy_cache
+.ruff_cache

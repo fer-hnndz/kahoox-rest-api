@@ -13,6 +13,7 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 from pathlib import Path
 import os
 
+import dj_database_url
 from django.core.exceptions import ImproperlyConfigured
 from django.core.management.utils import get_random_secret_key
 from dotenv import load_dotenv
@@ -44,6 +45,8 @@ if ENVIRONMENT == "prod":
         raise ImproperlyConfigured("SECRET_KEY is required when DJANGO_ENV=prod")
     if not ALLOWED_HOSTS:
         raise ImproperlyConfigured("ALLOWED_HOSTS is required when DJANGO_ENV=prod")
+    if not os.getenv("DATABASE_URL"):
+        raise ImproperlyConfigured("DATABASE_URL is required when DJANGO_ENV=prod")
 
 
 def _env_list(name, default=""):
@@ -70,6 +73,7 @@ AUTH_USER_MODEL = "restapi.User"
 # Application definition
 
 INSTALLED_APPS = [
+    "daphne",
     "corsheaders",
     "ninja",
     "django.contrib.admin",
@@ -110,16 +114,22 @@ TEMPLATES = [
 ]
 
 WSGI_APPLICATION = "backend.wsgi.application"
+ASGI_APPLICATION = "backend.asgi.application"
+
+# Single-process realtime. Swap to channels_redis when running multiple workers.
+CHANNEL_LAYERS = {
+    "default": {"BACKEND": "channels.layers.InMemoryChannelLayer"}
+}
 
 
 # Database
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
 DATABASES = {
-    "default": {
-        "ENGINE": "django.db.backends.sqlite3",
-        "NAME": BASE_DIR / "db.sqlite3",
-    }
+    "default": dj_database_url.config(
+        default=f"sqlite:///{BASE_DIR / 'db.sqlite3'}",
+        conn_max_age=600,
+    )
 }
 
 
@@ -157,10 +167,11 @@ USE_TZ = True
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/6.1/howto/static-files/
 
-STATIC_URL = "static/"
+STATIC_URL = "/static/"
+STATIC_ROOT = BASE_DIR / "staticfiles"
 
 # Uploaded files (question images). Served under /api/ so the front proxy reaches them.
-MEDIA_URL = "/api/media/"
+MEDIA_URL = os.getenv("MEDIA_URL", "/api/media/")
 MEDIA_ROOT = BASE_DIR / "media"
 QUESTION_IMAGE_MAX_BYTES = 5 * 1024 * 1024
 

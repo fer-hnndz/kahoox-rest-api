@@ -1,6 +1,6 @@
 # Kahoox REST API — Track de endpoints
 
-Actualizado: 2026-12-05
+Actualizado: 2026-12-07
 
 **Leyenda**
 
@@ -16,8 +16,8 @@ Actualizado: 2026-12-05
 - Docentes: registro/login con bearer token (`HostToken`, SHA-256, TTL configurable).
 - Estudiantes: guests con token por partida; no se registran.
 - Historial, estadísticas, CRUD y paginación: implementados contra la DB.
-- Estado vivo de una partida: **pendiente**; irá en un dict/cache, no en el modelo `Game`.
-- Realtime (WS/SSE): **pendiente**.
+- Estado vivo de una partida: implementado en `GameStateStore` (dict en memoria), no en el modelo `Game`.
+- Realtime: implementado con Django Channels + WebSockets y `InMemoryChannelLayer` (un solo proceso).
 
 **Commits de esta etapa**
 
@@ -29,6 +29,7 @@ Actualizado: 2026-12-05
 | `3533b0e` | Historial y estadísticas de partidas |
 | `8a52f59` | Info pública, resultados y perfil del guest |
 | `d9996b6` | Paginación, búsqueda y quizzes públicos |
+| `1f1d3af` | Estado vivo, controles del host y WebSockets |
 
 ---
 
@@ -39,10 +40,10 @@ Actualizado: 2026-12-05
 - [x] **2. `POST /api/auth/change-password`** — cambiar contraseña con la actual. **P0**
 - [ ] **3. `POST /api/auth/forgot-password`** — enviar reset. **P1**
 - [ ] **4. `POST /api/auth/reset-password`** — completar reset con token. **P1**
-- [ ] **5. `POST /api/auth/refresh`** — renovar token antes de expirar. **P2**
-- [ ] **6. `DELETE /api/auth/me`** — eliminar/desactivar cuenta. **P2**
+- [x] **5. `POST /api/auth/refresh`** — rota el token y revoca el anterior. **P2**
+- [x] **6. `DELETE /api/auth/me`** — desactiva la cuenta y revoca todos los tokens (soft delete). **P2**
 
-> Pendiente definir si `DELETE /api/auth/me` desactiva o borra. `QuestionSet.author` y `Game.host` son `PROTECT`.
+> `DELETE /api/auth/me` no borra físicamente por `PROTECT` en `QuestionSet.author` y `Game.host`; deja `is_active=False`.
 
 ---
 
@@ -55,7 +56,7 @@ Actualizado: 2026-12-05
 - [x] **11. `POST /api/host/question-sets/{set_id}/duplicate`** — duplica set y preguntas. **P1**
 - [x] **12. `POST /api/host/question-sets/{set_id}/questions/{question_id}/duplicate`** — duplica pregunta. **P1**
 - [x] **13. `PUT /api/host/question-sets/{set_id}/questions`** — reemplazo masivo atómico. **P1**
-- [x] **14. `POST/DELETE /api/host/question-sets/{set_id}/questions/{question_id}/image`** — subida multipart (campo `image`), PNG/JPG/GIF/WEBP detectado por contenido, máx. 5 MB (413/415). `image_url` en `QuestionOut` y en el detalle público. Storage local en `MEDIA_ROOT`, servido en `/api/media/` solo con `DEBUG`. **P2**
+- [x] **14. `POST/DELETE /api/host/question-sets/{set_id}/questions/{question_id}/image`** — subida multipart (campo `image`), PNG/JPG/GIF/WEBP detectado por contenido, máx. 5 MB (413/415). `image_url` en `QuestionOut` y en el detalle público. Storage local en `MEDIA_ROOT`, servido por Django en `/api/media/` también en prod; para alto tráfico usar Nginx/S3. **P2**
 - [x] **15. `POST /api/host/question-sets/{set_id}/publish` + `unpublish`** — azúcar sobre `visibility`. **P2**
 - [ ] **16. `GET /api/host/question-sets/{set_id}/stats`** — dashboard de uso/precisión. **P2**
 
@@ -73,14 +74,14 @@ Actualizado: 2026-12-05
 ## 3. Partidas — lado docente
 
 - [x] **17. `GET /api/host/games`** — filtros `status`, `set_id`, paginación; cada fila trae `accuracy` (aciertos/respuestas). **P0**
-- [ ] **18. `GET /api/host/games/{game_code}`** — estado vivo del host (`phase`, `current_question`, `deadline`). **P0 — diferido al store de estado**
-- [x] **19. `GET /api/host/games/{game_code}/participants`** — ranking, score, streak, answered_count, accuracy. **P0**
-- [ ] **20. `POST /api/host/games/{game_code}/next`** — abrir siguiente pregunta. **P0 — diferido**
-- [ ] **21. `POST /api/host/games/{game_code}/questions/{question_id}/open`** — abrir pregunta puntual. **P1 — diferido**
-- [ ] **22. `POST /api/host/games/{game_code}/questions/{question_id}/close`** — cerrar ventana. **P0 — diferido**
-- [ ] **23. `POST /api/host/games/{game_code}/questions/{question_id}/reveal`** — revelar correcta. **P1 — diferido**
+- [x] **18. `GET /api/host/games/{game_code}`** — estado vivo del host (`phase`, `current_question`, `deadline`, leaderboard). **P0**
+- [x] **19. `GET /api/host/games/{game_code}/participants`** — ranking, score, streak, answered_count, accuracy, `connected`, `previous_rank`. **P0**
+- [x] **20. `POST /api/host/games/{game_code}/next`** — abre la siguiente pregunta; auto-cierra por deadline. **P0**
+- [x] **21. `POST /api/host/games/{game_code}/questions/{question_id}/open`** — abre una pregunta puntual. **P1**
+- [x] **22. `POST /api/host/games/{game_code}/questions/{question_id}/close`** — cierra la ventana. **P0**
+- [x] **23. `POST /api/host/games/{game_code}/questions/{question_id}/reveal`** — revela correctas y leaderboard. **P1**
 - [x] **24. `GET /api/host/games/{game_code}/questions/{question_id}/results`** — conteos, accuracy, tiempo promedio. **P0**
-- [x] **25. `GET /api/host/games/{game_code}/leaderboard`** — paginado, con rank/accuracy. **P0**
+- [x] **25. `GET /api/host/games/{game_code}/leaderboard`** — paginado, con rank/accuracy, `previous_rank` y `connected`. **P0**
 - [x] **26. `GET /api/host/games/{game_code}/results`** — resumen final + stats por pregunta. **P0**
 - [x] **27. `POST /api/host/games/{game_code}/close`** — cierra lobby o aborta partida. **P1**
 - [ ] **28. `POST /api/host/games/{game_code}/restart`** — reiniciar. **P2 — diferido**
@@ -89,20 +90,20 @@ Actualizado: 2026-12-05
 - [x] **31. `GET /api/host/games/{game_code}/export.csv`** — ranking en CSV. **P2**
 - [ ] **32. `PATCH /api/host/games/{game_code}`** — pausar/reanudar. **P2 — diferido**
 
-**Existe base:** crear partida, `start`, `finish`. El avance/cierre/reveal por pregunta sigue pendiente.
+**Flujo vivo:** `start` abre la pregunta 0; `next/open` avanzan, `close` cierra la ventana, `reveal` muestra correctas y `finish/close` terminan. Todo emite eventos por WebSocket.
 
 ---
 
 ## 4. Partidas — lado invitado/estudiante
 
 - [x] **33. `GET /api/guest/games/{game_code}`** — info pública: título, status, question_count, can_join. **P1**
-- [ ] **34. `GET /api/guest/games/{game_code}/questions/current`** — pregunta actual con deadline. **P0 — diferido**
-- [ ] **35. `GET /api/guest/games/{game_code}/questions/{question_id}`** — pregunta puntual. **P1 — diferido**
-- [ ] **36. `GET /api/guest/games/{game_code}/state`** — **parcial**: agregados `rank` y `participant_count`; falta `phase`/`deadline` y `current_index` controlado por el servidor. **P0**
-- [x] **37. `GET /api/guest/games/{game_code}/answers/{question_id}`** — resultado propio; `correct_option_ids` solo si la partida terminó. **P0**
+- [x] **34. `GET /api/guest/games/{game_code}/questions/current`** — pregunta actual sin correctas, con deadline. **P0**
+- [x] **35. `GET /api/guest/games/{game_code}/questions/{question_id}`** — pregunta puntual para reconexión; solo la abierta o cualquiera si terminó. **P1**
+- [x] **36. `GET /api/guest/games/{game_code}/state`** — `phase`, índice, deadline, `server_time`, `remaining_ms`, `revealed`, `is_answered_current`, `can_answer`, rank y participant_count. **P0**
+- [x] **37. `GET /api/guest/games/{game_code}/answers/{question_id}`** — resultado propio; `correct_option_ids` si el estado ya reveló o la partida terminó. **P0**
 - [x] **38. `GET /api/guest/games/{game_code}/summary`** — resumen final personal. **P1**
 - [x] **39. `GET /api/guest/games/{game_code}/me`** — perfil del participante. **P1**
-- [x] **40. `POST /api/guest/games/{game_code}/leave`** — solo en lobby. **P2**
+- [x] **40. `POST /api/guest/games/{game_code}/leave`** — en lobby borra; en running con respuestas marca `abandoned_at` y emite `participant_left`. **P2**
 - [x] **41. `GET /api/guest/games/{game_code}/participants`** — lista con rank/score. **P2**
 - [ ] **42. `POST /api/guest/games/{game_code}/reconnect`** — azúcar; el token ya permite reconectar. **P2**
 
@@ -110,21 +111,25 @@ Actualizado: 2026-12-05
 
 - [x] `POST /join`: devuelve `game_title`, `question_count`, `status`; nickname único por partida → 409.
 - [x] `POST /join` acepta `avatar_color` (`#rrggbb`, default `#46178f`); se devuelve en join, `me`, `summary`, participantes y leaderboards.
-- [ ] `POST /answers`: validar que sea la pregunta abierta y usar `question_started_at` del estado vivo; hoy usa el horario calculado.
+- [x] `POST /answers`: valida que sea la pregunta abierta y usa `question_started_at`/`deadline` del estado vivo.
 - [x] Leaderboards: `rank`, `accuracy`, `answered_count`.
-- [ ] `GET /state`: dejar de derivar `current_index` de las respuestas del participante; usar el índice del juego.
-- [ ] `previous_rank`: falta snapshot.
+- [x] `GET /state`: `current_index` sale del estado del juego, no de las respuestas del participante.
+- [x] `previous_rank`: snapshot antes de abrir la siguiente pregunta.
+- [x] Nickname único por partida con constraint DB case-insensitive.
+- [x] `server_time`/`remaining_ms` en state, host state y snapshots/eventos.
+- [x] `question_stats` al host en cada respuesta y al cerrar/revelar.
+- [x] Auto-cierre por deadline aunque el host esté desconectado.
 
 ---
 
-## 5. Tiempo real (diferido)
+## 5. Tiempo real
 
-- [ ] **43. `WS /api/ws/host/games/{game_code}`** — eventos de host. **P0 para vivo**
-- [ ] **44. `WS /api/ws/guest/games/{game_code}`** — eventos de guest. **P0 para vivo**
-- [ ] **45. `GET /api/host/games/{game_code}/events` (SSE)** — alternativa a WS. **P2**
-- [ ] **46. `GET /api/guest/games/{game_code}/events` (SSE)** — alternativa a WS. **P2**
+- [x] **43. `WS /ws/host/games/{game_code}/`** — eventos de host; auth por primer mensaje. **P0**
+- [x] **44. `WS /ws/guest/games/{game_code}/`** — eventos de guest; auth por primer mensaje. **P0**
+- [ ] **45. SSE host** — alternativa a WebSocket. **P2**
+- [ ] **46. SSE guest** — alternativa a WebSocket. **P2**
 
-> Requiere Django Channels o SSE. Mientras tanto, polling contra `GET /state` y `GET /host/games/{code}/participants`.
+> Implementado con Django Channels + `InMemoryChannelLayer` y `daphne`. Es **un solo proceso**; para múltiples workers hace falta `channels_redis` y un store compartido. Ver [`docs/websocket-api.md`](websocket-api.md).
 
 ---
 
@@ -137,20 +142,23 @@ Actualizado: 2026-12-05
 
 ---
 
-## Pendiente inmediato (sin realtime)
+## Fuera de scope / pendiente
 
-1. **Estado vivo en dict/cache**: `phase`, `current_index`, `question_started_at`, `deadline`.
-2. Endpoints #20–#23 (`next`, `open`, `close`, `reveal`) sobre ese store.
-3. #18 detalle de partida del host y #34–#36 pregunta/estado del guest.
-4. #42 reconnect (opcional; el token ya alcanza).
-5. #3/#4 forgot/reset password.
-6. #16 stats de set, #28 restart, #30 kick, #32 pausa.
-7. #43–#46 WebSocket/SSE.
+1. **Persistencia del estado vivo en DB**: descartada por decisión de producto; el estado RT sigue en memoria.
+2. **Redis + store compartido**: fuera de scope; no escalar a múltiples workers/containers.
+3. **Forgot/reset password**: ignorado.
+4. #14 `is_correct` diferido hasta reveal: se mantiene el comportamiento actual para no romper el cliente.
+5. #16 stats de set, #28 restart, #30 kick, #32 pausa.
+6. #42 `POST /reconnect` (la reconexión ya funciona con token + snapshot).
+7. #45/#46 SSE (alternativa a WebSocket).
+8. Media: hoy Django sirve `/api/media/`; para producción de alto tráfico usar Nginx/S3.
 
-## Decisiones pendientes
+## Decisiones tomadas
 
-- `DELETE /api/auth/me`: desactivar vs borrar.
-- Nickname único: hoy chequeo en aplicación; evaluar constraint DB `(game, nickname)`.
-- `previous_rank`: snapshot en el store o calcular solo rank actual.
-- Imágenes: hoy storage local; en producción falta servir `MEDIA_ROOT` (o pasar a S3).
-- Realtime: Channels vs SSE vs polling.
+- `DELETE /api/auth/me` desactiva (`is_active=False`) y revoca tokens; no borra por los `PROTECT`.
+- Nickname único por partida con constraint DB case-insensitive.
+- `previous_rank` se guarda en el estado en memoria antes de abrir la siguiente pregunta.
+- `server_time` y `remaining_ms` se calculan server-side; el front solo aplica offset.
+- `close` marca `cancelled_at`; `finish` marca `finished_at` sin cancelación.
+- La presencia usa `last_seen_at` con ventana de 30 s; `abandoned_at` conserva respuestas.
+- El auto-cierre corre en un hilo del proceso ASGI (single-process).

@@ -16,3 +16,6 @@ wheels/
 
 # Uploaded media
 proyecto_kahoot/media/
+
+# Collected static files
+proyecto_kahoot/staticfiles/

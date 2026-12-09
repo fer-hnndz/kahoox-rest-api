@@ -14,9 +14,11 @@ from .games import (
     GamePage,
     GameResultsOut,
     GameStateOut,
+    HostGameStateOut,
     HostParticipantRow,
     OptionResultOut,
     QuestionResultOut,
+    QuestionRevealOut,
 )
 from .guests import (
     AnswerIn,
@@ -24,6 +26,7 @@ from .guests import (
     GamePublicOut,
     GuestAnswerResultOut,
     GuestMeOut,
+    GuestQuestionOut,
     GuestSummaryOut,
     JoinIn,
     JoinOut,
@@ -45,6 +48,7 @@ from .question_sets import (
     QuestionSetOut,
     QuestionSetPage,
     QuestionSetUpdateIn,
+    QuestionUpdateIn,
 )
 
 __all__ = [
@@ -60,6 +64,7 @@ __all__ = [
     "GamePublicOut",
     "GuestAnswerResultOut",
     "GuestMeOut",
+    "GuestQuestionOut",
     "GuestSummaryOut",
     "GameLeaderboardOut",
     "GameListRow",
@@ -67,9 +72,11 @@ __all__ = [
     "GamePage",
     "GameResultsOut",
     "GameStateOut",
+    "HostGameStateOut",
     "HostParticipantRow",
     "OptionResultOut",
     "QuestionResultOut",
+    "QuestionRevealOut",
     "JoinIn",
     "JoinOut",
     "LeaderboardPage",
@@ -88,4 +95,5 @@ __all__ = [
     "QuestionSetOut",
     "QuestionSetPage",
     "QuestionSetUpdateIn",
+    "QuestionUpdateIn",
 ]

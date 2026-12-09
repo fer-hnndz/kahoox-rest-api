@@ -3,6 +3,8 @@ from datetime import datetime
 from ninja import Schema
 from pydantic import Field
 
+from .question_sets import PublicOptionOut
+
 
 class GamePublicOut(Schema):
     code: str
@@ -10,6 +12,19 @@ class GamePublicOut(Schema):
     status: int
     question_count: int
     can_join: bool
+
+
+class GuestQuestionOut(Schema):
+    id: int
+    idx: int
+    text: str
+    question_type: int
+    time_limit_seconds: int
+    image_url: str | None = None
+    options: list[PublicOptionOut]
+    index: int | None
+    question_started_at: datetime | None
+    deadline: datetime | None
 
 
 AVATAR_COLOR_PATTERN = r"^#[0-9a-fA-F]{6}$"
@@ -61,8 +76,10 @@ class LeaderboardRow(Schema):
     score: int
     streak: int
     rank: int
+    previous_rank: int | None = None
     accuracy: float
     answered_count: int
+    connected: bool
 
 
 class GuestMeOut(Schema):

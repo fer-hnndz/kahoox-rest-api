@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 from django.db import transaction
 from django.db.models import F
 from django.shortcuts import get_object_or_404
@@ -40,6 +42,8 @@ def serialize_question_set_detail(question_set):
         "subject": question_set.subject,
         "description": question_set.description,
         "visibility": question_set.visibility,
+        "shuffle_questions": question_set.shuffle_questions,
+        "shuffle_options": question_set.shuffle_options,
         "base_points": question_set.base_points,
         "questions": [
             serialize_question(question)
@@ -151,13 +155,34 @@ def replace_question_options(question, options):
 
 
 def update_question(question, payload):
-    validate_question_payload(payload)
+    data = payload.model_dump(exclude_unset=True)
+    question_type = data.get("question_type", question.question_type)
+    options = payload.options
+
+    if options is not None:
+        validate_question_payload(
+            SimpleNamespace(question_type=question_type, options=options)
+        )
+    else:
+        correct_count = question.options.filter(is_correct=True).count()
+        if (
+            question_type
+            in (QuestionType.SINGLE_CHOICE, QuestionType.TRUE_OR_FALSE)
+            and correct_count != 1
+        ):
+            raise HttpError(
+                422, "This question type requires exactly one correct option"
+            )
+
     with transaction.atomic():
-        question.text = payload.text
-        question.question_type = payload.question_type
-        question.time_limit_seconds = payload.time_limit_seconds
+        question.text = data.get("text", question.text)
+        question.question_type = question_type
+        question.time_limit_seconds = data.get(
+            "time_limit_seconds", question.time_limit_seconds
+        )
         question.save()
-        replace_question_options(question, payload.options)
+        if options is not None:
+            replace_question_options(question, options)
     return question
 
 

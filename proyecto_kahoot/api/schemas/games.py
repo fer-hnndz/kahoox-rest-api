@@ -4,6 +4,8 @@ from ninja import ModelSchema, Schema
 
 from restapi.models import Game
 
+from .question_sets import QuestionOut
+
 
 class GameOut(ModelSchema):
     class Meta:
@@ -13,6 +15,7 @@ class GameOut(ModelSchema):
             "status",
             "started_at",
             "finished_at",
+            "cancelled_at",
             "base_points",
             "question_order",
         ]
@@ -20,14 +23,23 @@ class GameOut(ModelSchema):
 
 class GameStateOut(Schema):
     status: int
+    phase: str
     current_index: int | None
     current_question_id: int | None
+    question_started_at: datetime | None
+    deadline: datetime | None
+    question_closed_at: datetime | None
+    revealed: bool
+    server_time: datetime
+    remaining_ms: int | None
     question_count: int
     answered_count: int
     score: int
     streak: int
     rank: int
     participant_count: int
+    is_answered_current: bool
+    can_answer: bool
 
 
 class GameListRow(Schema):
@@ -40,6 +52,7 @@ class GameListRow(Schema):
     accuracy: float
     started_at: datetime | None
     finished_at: datetime | None
+    cancelled_at: datetime | None
 
 
 class GamePage(Schema):
@@ -56,15 +69,10 @@ class HostParticipantRow(Schema):
     score: int
     streak: int
     rank: int
+    previous_rank: int | None = None
     answered_count: int
     accuracy: float
-
-
-class GameLeaderboardOut(Schema):
-    items: list[HostParticipantRow]
-    total: int
-    page: int
-    page_size: int
+    connected: bool
 
 
 class OptionResultOut(Schema):
@@ -72,6 +80,40 @@ class OptionResultOut(Schema):
     label: str
     count: int
     is_correct: bool
+
+
+class HostGameStateOut(Schema):
+    code: str
+    status: int
+    phase: str
+    current_index: int | None
+    current_question_id: int | None
+    question_started_at: datetime | None
+    deadline: datetime | None
+    question_closed_at: datetime | None
+    revealed: bool
+    server_time: datetime
+    remaining_ms: int | None
+    question_count: int
+    question_set_title: str
+    participant_count: int
+    answered_count: int
+    current_question: QuestionOut | None = None
+    option_counts: list[OptionResultOut] = []
+    leaderboard: list[HostParticipantRow] = []
+
+
+class QuestionRevealOut(Schema):
+    question_id: int
+    correct_option_ids: list[int]
+    leaderboard: list[HostParticipantRow]
+
+
+class GameLeaderboardOut(Schema):
+    items: list[HostParticipantRow]
+    total: int
+    page: int
+    page_size: int
 
 
 class QuestionResultOut(Schema):

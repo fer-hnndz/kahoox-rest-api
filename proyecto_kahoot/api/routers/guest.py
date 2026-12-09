@@ -1,5 +1,3 @@
-from datetime import timedelta
-
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from ninja import Router
@@ -10,6 +8,11 @@ from restapi.guest_auth import create_guest
 from restapi.models import Game, GameAnswer, GameParticipant, Question
 
 from ..authentication import GuestToken, resolve_participant
+from ..realtime import (
+    broadcast_game,
+    broadcast_host,
+    guest_question_payload,
+)
 from ..schemas import (
     AnswerIn,
     AnswerOut,
@@ -17,6 +20,7 @@ from ..schemas import (
     GameStateOut,
     GuestAnswerResultOut,
     GuestMeOut,
+    GuestQuestionOut,
     GuestSummaryOut,
     JoinIn,
     JoinOut,
@@ -29,9 +33,11 @@ from ..services import (
     calculate_result,
     paginate_list,
     participant_stats,
-    question_started_at,
+    question_stats,
     save_answer,
+    touch_participant,
 )
+from ..state import game_state_store
 
 
 guest_router = Router(tags=["guest"])
@@ -49,21 +55,81 @@ def game_info(request, game_code: str):
     }
 
 
+@guest_router.get(
+    "/games/{game_code}/questions/current",
+    response=GuestQuestionOut,
+    auth=GuestToken(),
+)
+def current_question(request, game_code: str):
+    game = get_object_or_404(Game, code=game_code)
+    resolve_participant(game, request)
+    state = game_state_store.ensure(game)
+    if state.current_question_id is None:
+        raise HttpError(404, "There is no open question")
+
+    question = get_object_or_404(
+        Question,
+        pk=state.current_question_id,
+        question_set=game.question_set,
+    )
+    return guest_question_payload(question, state)
+
+
+@guest_router.get(
+    "/games/{game_code}/questions/{question_id}",
+    response=GuestQuestionOut,
+    auth=GuestToken(),
+)
+def question_by_id(request, game_code: str, question_id: int):
+    game = get_object_or_404(Game, code=game_code)
+    resolve_participant(game, request)
+    state = game_state_store.ensure(game)
+    if question_id not in state.question_order:
+        raise HttpError(404, "Question is not part of this game")
+    if (
+        game.status != GameStatus.FINISHED
+        and question_id != state.current_question_id
+    ):
+        raise HttpError(409, "That question is not open")
+
+    question = get_object_or_404(
+        Question, pk=question_id, question_set=game.question_set
+    )
+    index = state.question_order.index(question_id)
+    return guest_question_payload(question, state, index=index)
+
+
 @guest_router.post("/games/{game_code}/join", response=JoinOut)
 def join_game(request, game_code: str, payload: JoinIn):
     game = get_object_or_404(Game, code=game_code)
     if game.status != GameStatus.LOBBY:
         raise HttpError(409, "This game is not accepting players")
+
+    nickname = payload.nickname.strip()
+    if not nickname:
+        raise HttpError(422, "Nickname cannot be empty")
     # SQLite's iexact only folds ASCII, so "LUCÍA" would not match "Lucía".
-    wanted = payload.nickname.strip().casefold()
+    wanted = nickname.casefold()
     taken = GameParticipant.objects.filter(game=game).values_list(
         "nickname", flat=True
     )
-    if any(nickname.strip().casefold() == wanted for nickname in taken):
+    if any(existing.strip().casefold() == wanted for existing in taken):
         raise HttpError(409, "Nickname is already taken in this game")
 
     participant, token = create_guest(
-        game, payload.nickname, payload.avatar_color
+        game, nickname, payload.avatar_color
+    )
+    broadcast_game(
+        game.code,
+        "participant_joined",
+        {
+            "participant": {
+                "id": participant.id,
+                "nickname": participant.nickname,
+                "avatar_color": participant.avatar_color,
+            },
+            "participant_count": game.participants.count(),
+        },
     )
     return {
         "participant_id": participant.id,
@@ -81,10 +147,17 @@ def submit_answer(request, game_code: str, payload: AnswerIn):
     game = get_object_or_404(Game, code=game_code)
     participant = resolve_participant(game, request)
 
+    if participant.abandoned_at is not None:
+        raise HttpError(409, "Participant left the game")
     if game.status != GameStatus.RUNNING:
         raise HttpError(409, "This game is not running")
-    if not game.started_at or payload.question_id not in game.question_order:
-        raise HttpError(400, "That question is not part of this game")
+
+    state = game_state_store.ensure(game)
+    if (
+        state.phase != "question"
+        or state.current_question_id != payload.question_id
+    ):
+        raise HttpError(409, "That question is not open")
 
     question = get_object_or_404(
         Question, pk=payload.question_id, question_set=game.question_set
@@ -94,11 +167,10 @@ def submit_answer(request, game_code: str, payload: AnswerIn):
     if not selected_ids or not selected_ids <= {option.id for option in options}:
         raise HttpError(422, "Selected options do not belong to this question")
 
-    started_at = question_started_at(game, question.id)
-    deadline = started_at + timedelta(seconds=question.time_limit_seconds)
     now = timezone.now()
-    if now > deadline:
+    if state.deadline is not None and now > state.deadline:
         raise HttpError(408, "The answer window is closed")
+    started_at = state.question_started_at or now
     server_elapsed_ms = max(0, int((now - started_at).total_seconds() * 1000))
 
     existing = GameAnswer.objects.filter(
@@ -123,6 +195,17 @@ def submit_answer(request, game_code: str, payload: AnswerIn):
         is_correct,
         points,
         streak_after,
+    )
+    touch_participant(participant)
+    broadcast_host(
+        game.code,
+        "question_stats",
+        question_stats(game, question),
+    )
+    broadcast_game(
+        game.code,
+        "leaderboard_updated",
+        {"leaderboard": build_leaderboard(game)},
     )
 
     return {
@@ -150,11 +233,13 @@ def answer_result(request, game_code: str, question_id: int):
     if answer is None:
         raise HttpError(404, "Answer not found")
 
+    state = game_state_store.ensure(game)
     correct_option_ids = None
-    if game.status == GameStatus.FINISHED:
+    if state.revealed or game.status == GameStatus.FINISHED:
         correct_option_ids = list(
             question.options.filter(is_correct=True).values_list("id", flat=True)
         )
+    touch_participant(participant)
 
     return {
         "question_id": question.id,
@@ -172,32 +257,37 @@ def answer_result(request, game_code: str, question_id: int):
 def game_state(request, game_code: str):
     game = get_object_or_404(Game, code=game_code)
     participant = resolve_participant(game, request)
-    order = game.question_order
-    current_index = None
-    if game.status == GameStatus.RUNNING and order:
-        answered_ids = set(participant.answers.values_list("question_id", flat=True))
-        current_index = next(
-            (
-                i
-                for i, question_id in enumerate(order)
-                if question_id not in answered_ids
-            ),
-            None,
-        )
+    state = game_state_store.ensure(game)
+    touch_participant(participant)
+
+    is_answered_current = bool(
+        state.current_question_id
+        and participant.answers.filter(
+            question_id=state.current_question_id
+        ).exists()
+    )
+    now = timezone.now()
+    can_answer = (
+        participant.abandoned_at is None
+        and state.phase == "question"
+        and state.deadline is not None
+        and now <= state.deadline
+        and not is_answered_current
+    )
 
     stats = participant_stats(participant)
     return {
+        **state.snapshot(),
         "status": game.status,
-        "current_index": current_index,
-        "current_question_id": (
-            order[current_index] if current_index is not None else None
-        ),
-        "question_count": len(order),
         "answered_count": participant.answers.count(),
         "score": participant.score,
         "streak": participant.streak,
         "rank": stats["rank"],
-        "participant_count": game.participants.count(),
+        "participant_count": game.participants.filter(
+            abandoned_at__isnull=True
+        ).count(),
+        "is_answered_current": is_answered_current,
+        "can_answer": can_answer,
     }
 
 
@@ -207,6 +297,7 @@ def game_state(request, game_code: str):
 def guest_me(request, game_code: str):
     game = get_object_or_404(Game, code=game_code)
     participant = resolve_participant(game, request)
+    touch_participant(participant)
     stats = participant_stats(participant)
     return {
         "participant_id": stats["participant_id"],
@@ -225,6 +316,7 @@ def guest_me(request, game_code: str):
 def guest_summary(request, game_code: str):
     game = get_object_or_404(Game, code=game_code)
     participant = resolve_participant(game, request)
+    touch_participant(participant)
     return participant_stats(participant)
 
 
@@ -234,9 +326,27 @@ def guest_summary(request, game_code: str):
 def leave_game(request, game_code: str):
     game = get_object_or_404(Game, code=game_code)
     participant = resolve_participant(game, request)
-    if game.status != GameStatus.LOBBY:
-        raise HttpError(409, "You can only leave a game in the lobby")
-    participant.delete()
+
+    if game.status == GameStatus.FINISHED:
+        raise HttpError(409, "The game is already finished")
+
+    participant_id = participant.id
+    if game.status == GameStatus.RUNNING and participant.answers.exists():
+        participant.abandoned_at = timezone.now()
+        participant.save(update_fields=["abandoned_at"])
+    else:
+        participant.delete()
+
+    broadcast_game(
+        game.code,
+        "participant_left",
+        {
+            "participant_id": participant_id,
+            "participant_count": game.participants.filter(
+                abandoned_at__isnull=True
+            ).count(),
+        },
+    )
     return {"ok": True}
 
 
@@ -247,8 +357,14 @@ def leave_game(request, game_code: str):
 )
 def list_participants(request, game_code: str):
     game = get_object_or_404(Game, code=game_code)
-    resolve_participant(game, request)
-    return build_leaderboard(game)
+    participant = resolve_participant(game, request)
+    touch_participant(participant)
+    state = game_state_store.ensure(game)
+    return build_leaderboard(
+        game,
+        previous_ranks=state.previous_ranks,
+        active_only=True,
+    )
 
 
 @guest_router.get(
@@ -260,9 +376,17 @@ def leaderboard(
     request, game_code: str, page: int = 1, page_size: int = 20
 ):
     game = get_object_or_404(Game, code=game_code)
-    resolve_participant(game, request)
+    participant = resolve_participant(game, request)
+    touch_participant(participant)
+    state = game_state_store.ensure(game)
     items, total, page, page_size = paginate_list(
-        build_leaderboard(game), page, page_size
+        build_leaderboard(
+            game,
+            previous_ranks=state.previous_ranks,
+            active_only=True,
+        ),
+        page,
+        page_size,
     )
     return {
         "items": items,

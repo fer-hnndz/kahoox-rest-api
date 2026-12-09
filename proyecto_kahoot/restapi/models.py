@@ -2,6 +2,8 @@ from django.conf import settings
 from django.contrib.auth.models import AbstractUser
 from django.core.validators import MinLengthValidator
 from django.db import models
+from django.db.models.functions import Lower
+from django.utils import timezone
 
 from restapi.custom_types import GameStatus, QuestionSetVisibility, QuestionType
 
@@ -107,6 +109,7 @@ class Game(TimeStampedModel):
     status = models.IntegerField(choices=GameStatus.choices, default=GameStatus.LOBBY)
     started_at = models.DateTimeField(null=True, blank=True)
     finished_at = models.DateTimeField(null=True, blank=True)
+    cancelled_at = models.DateTimeField(null=True, blank=True)
 
     # Frozen when the game starts so later edits to the set don't change it.
     shuffle_questions = models.BooleanField(default=False)
@@ -132,11 +135,18 @@ class GameParticipant(TimeStampedModel):
     avatar_color = models.CharField(max_length=7, default=DEFAULT_AVATAR_COLOR)
     score = models.IntegerField(default=0)
     streak = models.PositiveIntegerField(default=0)
+    last_seen_at = models.DateTimeField(default=timezone.now)
+    abandoned_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         constraints = [
             models.UniqueConstraint(
                 fields=["game", "token_hash"], name="uniq_guest_token_per_game"
+            ),
+            models.UniqueConstraint(
+                Lower("nickname"),
+                "game",
+                name="uniq_nickname_per_game",
             ),
         ]
 
