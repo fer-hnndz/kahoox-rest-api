@@ -1,6 +1,8 @@
 # syntax=docker/dockerfile:1
 
-FROM astral/uv:latest AS builder
+FROM python:3.13-slim AS builder
+
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy
@@ -37,6 +39,7 @@ USER app
 RUN DJANGO_ENV=prod \
     SECRET_KEY=build-only \
     ALLOWED_HOSTS=localhost \
+    DATABASE_URL=postgresql://build:build@localhost:5432/build \
     python manage.py collectstatic --noinput
 
 EXPOSE 8000

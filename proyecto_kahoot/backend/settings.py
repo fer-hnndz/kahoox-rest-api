@@ -13,6 +13,7 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 from pathlib import Path
 import os
 
+import dj_database_url
 from django.core.exceptions import ImproperlyConfigured
 from django.core.management.utils import get_random_secret_key
 from dotenv import load_dotenv
@@ -44,6 +45,8 @@ if ENVIRONMENT == "prod":
         raise ImproperlyConfigured("SECRET_KEY is required when DJANGO_ENV=prod")
     if not ALLOWED_HOSTS:
         raise ImproperlyConfigured("ALLOWED_HOSTS is required when DJANGO_ENV=prod")
+    if not os.getenv("DATABASE_URL"):
+        raise ImproperlyConfigured("DATABASE_URL is required when DJANGO_ENV=prod")
 
 
 def _env_list(name, default=""):
@@ -123,10 +126,10 @@ CHANNEL_LAYERS = {
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
 DATABASES = {
-    "default": {
-        "ENGINE": "django.db.backends.sqlite3",
-        "NAME": BASE_DIR / "db.sqlite3",
-    }
+    "default": dj_database_url.config(
+        default=f"sqlite:///{BASE_DIR / 'db.sqlite3'}",
+        conn_max_age=600,
+    )
 }
 
 

@@ -9,6 +9,16 @@ uv run python manage.py migrate
 uv run python manage.py runserver
 ```
 
+## Base de datos
+
+- Sin `DATABASE_URL`, usa SQLite local (`proyecto_kahoot/db.sqlite3`).
+- Con `DATABASE_URL`, usa Postgres:
+  ```bash
+  DATABASE_URL=postgresql://usuario:password@host:5432/kahoox \
+    uv run python manage.py migrate
+  ```
+- En `DJANGO_ENV=prod`, `DATABASE_URL` es obligatorio.
+
 ## API
 
 - Docs (Scalar): `http://127.0.0.1:8000/api/docs`
