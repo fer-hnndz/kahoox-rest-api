@@ -11,6 +11,8 @@ wheels/
 
 # Local configuration / secrets
 .env
+.env.compose
+.env.caddy
 
 *.sqlite3
 

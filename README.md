@@ -53,6 +53,56 @@ Si el front corre en otro origen, configurar `CORS_ALLOWED_ORIGINS` (ver `.env.e
 
 El contrato completo está en [`docs/websocket-api.md`](docs/websocket-api.md).
 
+## Entornos y secretos
+
+- **Dev:** crear `proyecto_kahoot/.env` desde `proyecto_kahoot/.env.example`. `settings.py` lo carga solo si `DJANGO_ENV != prod`.
+- **Prod:** `DJANGO_ENV=prod`; `settings.py` **no** carga `.env`. Hay que inyectar `SECRET_KEY`, `ALLOWED_HOSTS` y `DATABASE_URL` como environment vars.
+- **Compose:** `.env.compose` se usa solo para interpolar variables del compose; no lo lee Django dentro del contenedor.
+- Si el `.env` de la raíz está trackeado en git, sacarlo con `git rm --cached .env` y rotar sus secretos.
+
+## Docker + Caddy en el host
+
+El compose levanta **Postgres + API**. Caddy corre en el host y entra por un puerto de loopback configurable.
+
+```bash
+cp .env.compose.example .env.compose
+# editar .env.compose, sobre todo API_PORT, SECRET_KEY y POSTGRES_PASSWORD
+
+docker compose --env-file .env.compose up -d --build
+```
+
+La API se publica solo en:
+
+```text
+127.0.0.1:${API_PORT}:8000
+```
+
+Caddy del host apunta al mismo puerto:
+
+```bash
+sudo cp Caddyfile /etc/caddy/Caddyfile
+sudo cp .env.caddy.example /etc/caddy/caddy.env
+sudo systemctl edit caddy
+```
+
+Agregar al override de systemd:
+
+```ini
+[Service]
+EnvironmentFile=/etc/caddy/caddy.env
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl restart caddy
+```
+
+- **Local:** `API_PORT=8000` en `.env.compose` y `.env.caddy`; `DOMAIN=:8080` en `.env.caddy` → `http://localhost:8080/api/docs`.
+- **Producción:** `DOMAIN=kahoox.example.com`, `API_PORT=8000`, `ALLOWED_HOSTS` y `CORS_ALLOWED_ORIGINS` del dominio real.
+- Caddy proxya todo a la API; **WhiteNoise** sirve `/static/` y Django sirve `/api/media/`.
+- `volumes-init` solo ajusta permisos del volumen de media para el usuario no-root `app`.
+- Si cambiás `API_PORT`, cambialo en `.env.compose` **y** en `.env.caddy`.
+
 ## Tests
 
 ```bash
