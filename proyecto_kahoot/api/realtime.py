@@ -3,7 +3,11 @@ from channels.layers import get_channel_layer
 
 from restapi.models import Question
 
-from .services import build_leaderboard, participant_stats
+from .services import (
+    build_leaderboard,
+    participant_stats,
+    question_stats,
+)
 from .services.question_images import image_url
 from .state import game_state_store
 
@@ -31,6 +35,10 @@ def broadcast_game(game_code, event, host_data, guest_data=None):
         guest_data = host_data
     _send(host_group(game_code), event, host_data)
     _send(guest_group(game_code), event, guest_data)
+
+
+def broadcast_host(game_code, event, data):
+    _send(host_group(game_code), event, data)
 
 
 def question_payload(question, include_correct):
@@ -103,15 +111,26 @@ def host_game_state(game):
             "code": game.code,
             "status": game.status,
             "question_set_title": game.question_set.title,
-            "participant_count": game.participants.count(),
-            "leaderboard": build_leaderboard(game),
+            "participant_count": game.participants.filter(
+                abandoned_at__isnull=True
+            ).count(),
+            "answered_count": 0,
+            "option_counts": [],
+            "leaderboard": build_leaderboard(
+                game,
+                previous_ranks=state.previous_ranks,
+                active_only=True,
+            ),
         }
     )
     question = _current_question(state)
     if question is not None:
+        stats = question_stats(game, question)
         payload["current_question"] = question_payload(
             question, include_correct=True
         )
+        payload["answered_count"] = stats["answered_count"]
+        payload["option_counts"] = stats["option_counts"]
     return payload
 
 

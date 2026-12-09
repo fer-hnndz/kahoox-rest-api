@@ -76,8 +76,10 @@ class LeaderboardRow(Schema):
     score: int
     streak: int
     rank: int
+    previous_rank: int | None = None
     accuracy: float
     answered_count: int
+    connected: bool
 
 
 class GuestMeOut(Schema):

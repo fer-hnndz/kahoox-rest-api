@@ -150,12 +150,14 @@ El servidor responde `pong` ante `ping`.
 | `auth_required` | Al conectar | `{timeout_seconds}` |
 | `snapshot` | Después de autenticar | Estado completo según rol |
 | `participant_joined` | Al hacer join | `{participant:{id,nickname,avatar_color}, participant_count}` |
+| `participant_left` | Leave o desconexión > 10 s | `{participant_id, participant_count}` |
 | `game_started` | Host inicia | `{state}` |
 | `question_opened` | Host abre/avanza | `{state, question}` (host con `is_correct`, guest sin) |
-| `question_closed` | Host cierra ventana | `{state}` |
-| `question_revealed` | Host revela | `{state, question_id, correct_option_ids, leaderboard}` |
+| `question_closed` | Host cierra o vence el deadline | `{state}` |
+| `question_stats` | Cada respuesta / cierre / reveal (solo host) | `{question_id, answered_count, participant_count, option_counts}` |
+| `question_revealed` | Host revela o auto-cierre | `{state, question_id, correct_option_ids, leaderboard}` |
 | `leaderboard_updated` | Al responder / cerrar / revelar | `{leaderboard}` |
-| `game_finished` | Host finaliza/cierra | `{state}` |
+| `game_finished` | Host finaliza/cierra | `{state, cancelled_at}` |
 | `pong` | Respuesta a ping | `{}` |
 
 `state` tiene:
@@ -167,10 +169,17 @@ El servidor responde `pong` ante `ping`.
   "current_question_id": 12,
   "question_started_at": "...",
   "deadline": "...",
+  "question_closed_at": null,
   "revealed": false,
-  "question_count": 5
+  "question_count": 5,
+  "server_time": "...",
+  "remaining_ms": 14320
 }
 ```
+
+El host recibe además `answered_count`, `option_counts`, y cada fila del leaderboard con `connected` y `previous_rank`. El guest recibe `is_answered_current`, `can_answer` y `revealed` en `GET /state`.
+
+El auto-cierre ocurre en el servidor al vencer `deadline`: emite `question_closed`, `question_stats` (host), `question_revealed` y `leaderboard_updated`.
 
 ## Flujo recomendado del cliente
 

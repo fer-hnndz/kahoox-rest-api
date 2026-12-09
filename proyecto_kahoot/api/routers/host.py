@@ -15,6 +15,7 @@ from restapi.models import Game, Question, QuestionSet
 from ..authentication import HostTokenAuth
 from ..realtime import (
     broadcast_game,
+    broadcast_host,
     correct_option_ids,
     host_game_state,
     leaderboard_payload,
@@ -34,6 +35,7 @@ from ..schemas import (
     QuestionResultOut,
     QuestionRevealOut,
     QuestionSetDetailOut,
+    QuestionUpdateIn,
     QuestionSetIn,
     QuestionSetOut,
     QuestionSetPage,
@@ -58,6 +60,7 @@ from ..services import (
     paginate_list,
     paginate_queryset,
     question_result,
+    question_stats,
     reindex_questions,
     remove_question_image,
     serialize_question,
@@ -82,7 +85,9 @@ def list_question_sets(
     page: int = 1,
     page_size: int = 20,
 ):
-    question_sets = QuestionSet.objects.filter(author=request.user)
+    question_sets = QuestionSet.objects.filter(author=request.user).annotate(
+        question_count=Count("questions")
+    )
     if q:
         question_sets = question_sets.filter(title__icontains=q)
 
@@ -110,9 +115,11 @@ def list_public_question_sets(
     if sort not in allowed_sort:
         raise HttpError(422, "Invalid sort field")
 
-    question_sets = QuestionSet.objects.filter(
-        visibility=QuestionSetVisibility.PUBLIC
-    ).select_related("author")
+    question_sets = (
+        QuestionSet.objects.filter(visibility=QuestionSetVisibility.PUBLIC)
+        .select_related("author")
+        .annotate(question_count=Count("questions"))
+    )
     if q:
         question_sets = question_sets.filter(title__icontains=q)
     if author:
@@ -191,7 +198,7 @@ def replace_questions(request, set_id: int, payload: QuestionBulkIn):
     "/question-sets/{set_id}/questions/{question_id}", response=QuestionOut
 )
 def update_question(
-    request, set_id: int, question_id: int, payload: QuestionIn
+    request, set_id: int, question_id: int, payload: QuestionUpdateIn
 ):
     question = owned_question(request, set_id, question_id)
     update_question_record(question, payload)
@@ -329,6 +336,7 @@ def next_question(request, game_code: str):
     if next_index >= len(state.question_order):
         raise HttpError(409, "There are no more questions")
 
+    game_state_store.set_previous_ranks(game.code, build_leaderboard(game))
     state = game_state_store.open_question(game, next_index)
     _broadcast_question_opened(game, state)
     return host_game_state(game)
@@ -347,6 +355,7 @@ def open_question(request, game_code: str, question_id: int):
     if question_id not in state.question_order:
         raise HttpError(404, "Question is not part of this game")
 
+    game_state_store.set_previous_ranks(game.code, build_leaderboard(game))
     state = game_state_store.open_question(
         game, state.question_order.index(question_id)
     )
@@ -364,11 +373,19 @@ def close_question(request, game_code: str, question_id: int):
     if state.current_question_id != question_id:
         raise HttpError(409, "That question is not open")
 
+    question = get_object_or_404(
+        Question, pk=question_id, question_set=game.question_set
+    )
     state = game_state_store.close(game.code)
     broadcast_game(
         game.code,
         "question_closed",
         {"state": state.snapshot()},
+    )
+    broadcast_host(
+        game.code,
+        "question_stats",
+        question_stats(game, question),
     )
     broadcast_game(
         game.code,
@@ -395,6 +412,11 @@ def reveal_question(request, game_code: str, question_id: int):
     correct_ids = correct_option_ids(question)
     rows = build_leaderboard(game)
 
+    broadcast_host(
+        game.code,
+        "question_stats",
+        question_stats(game, question),
+    )
     broadcast_game(
         game.code,
         "question_revealed",
@@ -421,7 +443,13 @@ def reveal_question(request, game_code: str, question_id: int):
     "/games/{game_code}/participants", response=list[HostParticipantRow]
 )
 def list_game_participants(request, game_code: str):
-    return build_leaderboard(owned_game(request, game_code))
+    game = owned_game(request, game_code)
+    state = game_state_store.ensure(game)
+    return build_leaderboard(
+        game,
+        previous_ranks=state.previous_ranks,
+        active_only=True,
+    )
 
 
 @host_router.get(
@@ -431,8 +459,15 @@ def host_leaderboard(
     request, game_code: str, page: int = 1, page_size: int = 20
 ):
     game = owned_game(request, game_code)
+    state = game_state_store.ensure(game)
     items, total, page, page_size = paginate_list(
-        build_leaderboard(game), page, page_size
+        build_leaderboard(
+            game,
+            previous_ranks=state.previous_ranks,
+            active_only=True,
+        ),
+        page,
+        page_size,
     )
     return {
         "items": items,
@@ -467,14 +502,21 @@ def close_game(request, game_code: str):
     if game.status == GameStatus.FINISHED:
         raise HttpError(409, "Game is already finished")
 
+    now = timezone.now()
     game.status = GameStatus.FINISHED
-    game.finished_at = timezone.now()
-    game.save(update_fields=["status", "finished_at"])
+    game.finished_at = now
+    game.cancelled_at = now
+    game.save(update_fields=["status", "finished_at", "cancelled_at"])
 
     game_state_store.ensure(game)
     state = game_state_store.finish(game.code)
     broadcast_game(
-        game.code, "game_finished", {"state": state.snapshot()}
+        game.code,
+        "game_finished",
+        {
+            "state": state.snapshot(),
+            "cancelled_at": now.isoformat(),
+        },
     )
     return game
 
@@ -547,11 +589,17 @@ def finish_game(request, game_code: str):
 
     game.status = GameStatus.FINISHED
     game.finished_at = timezone.now()
-    game.save(update_fields=["status", "finished_at"])
+    game.cancelled_at = None
+    game.save(update_fields=["status", "finished_at", "cancelled_at"])
 
     game_state_store.ensure(game)
     state = game_state_store.finish(game.code)
     broadcast_game(
-        game.code, "game_finished", {"state": state.snapshot()}
+        game.code,
+        "game_finished",
+        {
+            "state": state.snapshot(),
+            "cancelled_at": None,
+        },
     )
     return game

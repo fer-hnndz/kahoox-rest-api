@@ -7,13 +7,19 @@ from .games import (
     owned_game,
     question_result,
     question_started_at,
+    question_stats,
 )
 from .question_images import (
     delete_image_files,
     remove_question_image,
     set_question_image,
 )
-from .guests import calculate_result, participant_stats, save_answer
+from .guests import (
+    calculate_result,
+    participant_stats,
+    save_answer,
+    touch_participant,
+)
 from .pagination import paginate_list, paginate_queryset
 from .question_sets import (
     bulk_replace_questions,
@@ -51,6 +57,7 @@ __all__ = [
     "participant_stats",
     "question_result",
     "question_started_at",
+    "question_stats",
     "reindex_questions",
     "remove_question_image",
     "save_answer",
@@ -58,5 +65,6 @@ __all__ = [
     "serialize_question",
     "serialize_question_set_detail",
     "set_question_image",
+    "touch_participant",
     "update_question",
 ]

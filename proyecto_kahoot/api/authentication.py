@@ -24,6 +24,9 @@ class HostTokenAuth(HttpBearer):
             host_token.delete()
             return None
 
+        if not host_token.user.is_active:
+            return None
+
         request.user = host_token.user
         return host_token
 

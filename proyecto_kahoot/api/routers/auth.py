@@ -5,7 +5,7 @@ from ninja import Router
 from ninja.errors import HttpError
 
 from restapi.host_auth import create_host_token
-from restapi.models import User
+from restapi.models import HostToken, User
 
 from ..authentication import HostTokenAuth
 from ..schemas import (
@@ -61,6 +61,23 @@ def logout(request):
 @auth_router.get("/me", response=UserOut, auth=HostTokenAuth())
 def me(request):
     return UserOut.from_orm(request.user)
+
+
+@auth_router.post("/refresh", response=AuthOut, auth=HostTokenAuth())
+def refresh_token(request):
+    old_token = request.auth
+    new_token = create_host_token(request.user)
+    old_token.delete()
+    return {"token": new_token, "user": UserOut.from_orm(request.user)}
+
+
+@auth_router.delete("/me", response=OkOut, auth=HostTokenAuth())
+def delete_me(request):
+    user = request.user
+    HostToken.objects.filter(user=user).delete()
+    user.is_active = False
+    user.save(update_fields=["is_active"])
+    return {"ok": True}
 
 
 @auth_router.patch("/me", response=UserOut, auth=HostTokenAuth())

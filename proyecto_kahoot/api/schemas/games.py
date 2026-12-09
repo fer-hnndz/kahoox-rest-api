@@ -15,6 +15,7 @@ class GameOut(ModelSchema):
             "status",
             "started_at",
             "finished_at",
+            "cancelled_at",
             "base_points",
             "question_order",
         ]
@@ -27,15 +28,18 @@ class GameStateOut(Schema):
     current_question_id: int | None
     question_started_at: datetime | None
     deadline: datetime | None
+    question_closed_at: datetime | None
+    revealed: bool
+    server_time: datetime
+    remaining_ms: int | None
     question_count: int
     answered_count: int
     score: int
     streak: int
     rank: int
     participant_count: int
-
-
-
+    is_answered_current: bool
+    can_answer: bool
 
 
 class GameListRow(Schema):
@@ -48,6 +52,7 @@ class GameListRow(Schema):
     accuracy: float
     started_at: datetime | None
     finished_at: datetime | None
+    cancelled_at: datetime | None
 
 
 class GamePage(Schema):
@@ -64,8 +69,17 @@ class HostParticipantRow(Schema):
     score: int
     streak: int
     rank: int
+    previous_rank: int | None = None
     answered_count: int
     accuracy: float
+    connected: bool
+
+
+class OptionResultOut(Schema):
+    option_id: int
+    label: str
+    count: int
+    is_correct: bool
 
 
 class HostGameStateOut(Schema):
@@ -76,11 +90,16 @@ class HostGameStateOut(Schema):
     current_question_id: int | None
     question_started_at: datetime | None
     deadline: datetime | None
+    question_closed_at: datetime | None
     revealed: bool
+    server_time: datetime
+    remaining_ms: int | None
     question_count: int
     question_set_title: str
     participant_count: int
+    answered_count: int
     current_question: QuestionOut | None = None
+    option_counts: list[OptionResultOut] = []
     leaderboard: list[HostParticipantRow] = []
 
 
@@ -95,13 +114,6 @@ class GameLeaderboardOut(Schema):
     total: int
     page: int
     page_size: int
-
-
-class OptionResultOut(Schema):
-    option_id: int
-    label: str
-    count: int
-    is_correct: bool
 
 
 class QuestionResultOut(Schema):

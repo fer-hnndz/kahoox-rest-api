@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+from datetime import timedelta
 
 from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
@@ -40,6 +41,26 @@ class BaseGameConsumer(AsyncJsonWebsocketConsumer):
             await self.channel_layer.group_discard(
                 self.group_name, self.channel_name
             )
+        if self.authenticated and hasattr(self, "participant_id"):
+            asyncio.create_task(self._participant_left_after_grace())
+
+    async def _participant_left_after_grace(self):
+        await asyncio.sleep(10)
+        data = await self.participant_left_payload()
+        if not data:
+            return
+        for group in (host_group(self.game_code), guest_group(self.game_code)):
+            await self.channel_layer.group_send(
+                group,
+                {
+                    "type": "game.event",
+                    "event": "participant_left",
+                    "data": data,
+                },
+            )
+
+    async def participant_left_payload(self):
+        return None
 
     async def receive_json(self, content, **kwargs):
         if not self.authenticated:
@@ -63,6 +84,7 @@ class BaseGameConsumer(AsyncJsonWebsocketConsumer):
             return
 
         if content.get("type") == "ping":
+            await self.touch()
             await self.send_json({"event": "pong", "data": {}})
 
     async def game_event(self, event):
@@ -75,6 +97,9 @@ class BaseGameConsumer(AsyncJsonWebsocketConsumer):
 
     async def snapshot(self):
         raise NotImplementedError
+
+    async def touch(self):
+        return None
 
 
 class HostConsumer(BaseGameConsumer):
@@ -92,6 +117,8 @@ class HostConsumer(BaseGameConsumer):
 
         if host_token.expires_at <= timezone.now():
             host_token.delete()
+            return False
+        if not host_token.user.is_active:
             return False
 
         try:
@@ -130,7 +157,41 @@ class GuestConsumer(BaseGameConsumer):
         return True
 
     async def authenticate(self, token):
-        return await self._authenticate(token)
+        authenticated = await self._authenticate(token)
+        if authenticated:
+            await self.touch()
+        return authenticated
+
+    @database_sync_to_async
+    def _touch(self):
+        participant = GameParticipant.objects.get(pk=self.participant_id)
+        participant.last_seen_at = timezone.now()
+        participant.save(update_fields=["last_seen_at"])
+
+    async def touch(self):
+        await self._touch()
+
+    @database_sync_to_async
+    def _participant_left_payload(self):
+        try:
+            participant = GameParticipant.objects.get(
+                pk=self.participant_id
+            )
+        except GameParticipant.DoesNotExist:
+            return None
+        if participant.abandoned_at is not None:
+            return None
+        if participant.last_seen_at > timezone.now() - timedelta(seconds=10):
+            return None
+        return {
+            "participant_id": participant.id,
+            "participant_count": participant.game.participants.filter(
+                abandoned_at__isnull=True
+            ).count(),
+        }
+
+    async def participant_left_payload(self):
+        return await self._participant_left_payload()
 
     @database_sync_to_async
     def _snapshot(self):

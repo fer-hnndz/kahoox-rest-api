@@ -17,9 +17,17 @@ class GameState:
     current_question_id: int | None = None
     question_started_at: datetime | None = None
     deadline: datetime | None = None
+    question_closed_at: datetime | None = None
     revealed: bool = False
+    previous_ranks: dict[int, int] = field(default_factory=dict)
 
     def snapshot(self):
+        now = timezone.now()
+        remaining_ms = None
+        if self.deadline is not None:
+            remaining_ms = max(
+                0, int((self.deadline - now).total_seconds() * 1000)
+            )
         return {
             "phase": self.phase,
             "current_index": self.current_index,
@@ -30,8 +38,15 @@ class GameState:
                 else None
             ),
             "deadline": self.deadline.isoformat() if self.deadline else None,
+            "question_closed_at": (
+                self.question_closed_at.isoformat()
+                if self.question_closed_at
+                else None
+            ),
             "revealed": self.revealed,
             "question_count": len(self.question_order),
+            "server_time": now.isoformat(),
+            "remaining_ms": remaining_ms,
         }
 
 
@@ -97,6 +112,7 @@ class InMemoryGameStateStore:
             state.current_index = index
             state.current_question_id = question_id
             state.question_started_at = timezone.now()
+            state.question_closed_at = None
             state.revealed = False
             state.deadline = state.question_started_at + timedelta(
                 seconds=self._time_limit(question_id)
@@ -107,6 +123,7 @@ class InMemoryGameStateStore:
         with self._lock:
             state = self._states[game_code]
             state.phase = "closed"
+            state.question_closed_at = timezone.now()
             return state
 
     def reveal(self, game_code):
@@ -114,7 +131,44 @@ class InMemoryGameStateStore:
             state = self._states[game_code]
             state.phase = "reveal"
             state.revealed = True
+            if state.question_closed_at is None:
+                state.question_closed_at = timezone.now()
             return state
+
+    def auto_close(self, game_code, now=None):
+        now = now or timezone.now()
+        with self._lock:
+            state = self._states.get(game_code)
+            if (
+                state is None
+                or state.phase != "question"
+                or state.deadline is None
+                or state.deadline > now
+            ):
+                return None
+            state.phase = "reveal"
+            state.revealed = True
+            state.question_closed_at = now
+            return state
+
+    def expired_codes(self, now=None):
+        now = now or timezone.now()
+        with self._lock:
+            return [
+                code
+                for code, state in self._states.items()
+                if state.phase == "question"
+                and state.deadline is not None
+                and state.deadline <= now
+            ]
+
+    def set_previous_ranks(self, game_code, rows):
+        with self._lock:
+            state = self._states.get(game_code)
+            if state is not None:
+                state.previous_ranks = {
+                    row["id"]: row["rank"] for row in rows
+                }
 
     def finish(self, game_code):
         with self._lock:

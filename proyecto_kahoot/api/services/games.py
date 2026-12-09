@@ -6,8 +6,12 @@ from datetime import timedelta
 
 from django.db.models import Avg, Count, Q
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 
 from restapi.models import Game, GameAnswer, GameParticipant, Question
+
+
+CONNECTED_WINDOW = timedelta(seconds=30)
 
 
 def owned_game(request, game_code):
@@ -32,18 +36,22 @@ def question_started_at(game, question_id):
     return game.started_at + timedelta(seconds=sum(previous))
 
 
-def build_leaderboard(game):
+def build_leaderboard(game, previous_ranks=None, active_only=False):
+    participants = GameParticipant.objects.filter(game=game)
+    if active_only:
+        participants = participants.filter(abandoned_at__isnull=True)
+
     participants = list(
-        GameParticipant.objects.filter(game=game)
-        .annotate(
+        participants.annotate(
             answered_count=Count("answers", distinct=True),
             correct_count=Count(
                 "answers", filter=Q(answers__is_correct=True), distinct=True
             ),
-        )
-        .order_by("-score", "nickname")
+        ).order_by("-score", "nickname")
     )
 
+    previous_ranks = previous_ranks or {}
+    now = timezone.now()
     rows = []
     rank = 0
     previous_score = None
@@ -63,8 +71,11 @@ def build_leaderboard(game):
                 "score": participant.score,
                 "streak": participant.streak,
                 "rank": rank,
+                "previous_rank": previous_ranks.get(participant.id),
                 "answered_count": answered_count,
                 "accuracy": accuracy,
+                "connected": participant.last_seen_at
+                >= now - CONNECTED_WINDOW,
             }
         )
     return rows
@@ -94,6 +105,29 @@ def game_list_row(game):
         "accuracy": correct_count / answer_count if answer_count else 0.0,
         "started_at": game.started_at,
         "finished_at": game.finished_at,
+        "cancelled_at": game.cancelled_at,
+    }
+
+
+def question_stats(game, question):
+    answers = GameAnswer.objects.filter(
+        participant__game=game, question=question
+    )
+    return {
+        "question_id": question.id,
+        "answered_count": answers.count(),
+        "participant_count": game.participants.filter(
+            abandoned_at__isnull=True
+        ).count(),
+        "option_counts": [
+            {
+                "option_id": option.id,
+                "label": option.label,
+                "count": answers.filter(selected_options=option).count(),
+                "is_correct": option.is_correct,
+            }
+            for option in question.options.all()
+        ],
     }
 
 

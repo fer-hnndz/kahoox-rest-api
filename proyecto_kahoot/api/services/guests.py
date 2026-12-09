@@ -1,8 +1,14 @@
 from django.db import transaction
+from django.utils import timezone
 
 from restapi.models import GameAnswer
 
 from .games import build_leaderboard
+
+
+def touch_participant(participant):
+    participant.last_seen_at = timezone.now()
+    participant.save(update_fields=["last_seen_at"])
 
 
 def participant_stats(participant):

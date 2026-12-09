@@ -48,6 +48,7 @@ from .question_sets import (
     QuestionSetOut,
     QuestionSetPage,
     QuestionSetUpdateIn,
+    QuestionUpdateIn,
 )
 
 __all__ = [
@@ -94,4 +95,5 @@ __all__ = [
     "QuestionSetOut",
     "QuestionSetPage",
     "QuestionSetUpdateIn",
+    "QuestionUpdateIn",
 ]

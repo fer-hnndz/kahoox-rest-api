@@ -7,6 +7,8 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import RequestFactory, TestCase, override_settings
 from django.utils import timezone
 
+from api.game_clock import process_expired_questions
+from api.state import game_state_store
 from restapi.custom_types import GameStatus, QuestionSetVisibility, QuestionType
 from restapi.guest_auth import (
     create_guest,
@@ -575,6 +577,43 @@ class QuizEditorTests(TestCase):
         self.assertEqual(response.status_code, 409)
 
 
+    def test_patch_without_question_type_preserves_it(self):
+        self.q1.question_type = QuestionType.MULTIPLE_CHOICE
+        self.q1.save(update_fields=["question_type"])
+
+        response = self.send_json(
+            "patch",
+            f"/api/host/question-sets/{self.question_set.id}/questions/{self.q1.id}",
+            {"text": "Only the text changed?"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json()["question_type"],
+            QuestionType.MULTIPLE_CHOICE,
+        )
+        self.assertEqual(self.q1.options.count(), 2)
+
+    def test_list_and_detail_include_editor_metadata(self):
+        listing = self.client.get(
+            "/api/host/question-sets", **self.headers()
+        )
+        row = next(
+            item
+            for item in listing.json()["items"]
+            if item["id"] == self.question_set.id
+        )
+        self.assertEqual(row["question_count"], 2)
+
+        detail = self.client.get(
+            f"/api/host/question-sets/{self.question_set.id}",
+            **self.headers(),
+        )
+        self.assertEqual(detail.status_code, 200)
+        self.assertIn("shuffle_questions", detail.json())
+        self.assertIn("shuffle_options", detail.json())
+
+
 class HostGameStatsTests(TestCase):
     def setUp(self):
         self.host = User.objects.create_user(
@@ -1100,6 +1139,123 @@ class LiveGameTests(TestCase):
 
         self.assertEqual(response.status_code, 409)
 
+    def answer_current(self):
+        return self.client.post(
+            f"/api/guest/games/{self.game.code}/answers",
+            data=json.dumps(
+                {
+                    "question_id": self.q1.id,
+                    "option_ids": [
+                        self.q1.options.get(is_correct=True).id
+                    ],
+                }
+            ),
+            content_type="application/json",
+            **self.guest_headers(),
+        )
+
+    def test_state_has_server_time_and_answer_flags(self):
+        self.start()
+
+        before = self.client.get(
+            f"/api/guest/games/{self.game.code}/state", **self.guest_headers()
+        )
+        self.assertEqual(before.status_code, 200)
+        self.assertIsNotNone(before.json()["server_time"])
+        self.assertIsNotNone(before.json()["remaining_ms"])
+        self.assertTrue(before.json()["can_answer"])
+        self.assertFalse(before.json()["is_answered_current"])
+
+        self.assertEqual(self.answer_current().status_code, 200)
+
+        after = self.client.get(
+            f"/api/guest/games/{self.game.code}/state", **self.guest_headers()
+        )
+        self.assertFalse(after.json()["can_answer"])
+        self.assertTrue(after.json()["is_answered_current"])
+
+    def test_host_state_includes_current_question_stats(self):
+        self.start()
+        self.answer_current()
+
+        response = self.client.get(
+            f"/api/host/games/{self.game.code}", **self.host_headers()
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["answered_count"], 1)
+        self.assertEqual(len(response.json()["option_counts"]), 2)
+        self.assertEqual(
+            sum(
+                option["count"]
+                for option in response.json()["option_counts"]
+            ),
+            1,
+        )
+
+    def test_question_auto_closes_at_deadline(self):
+        self.start()
+        state = game_state_store.get(self.game.code)
+        state.deadline = timezone.now() - timedelta(seconds=1)
+
+        process_expired_questions()
+
+        state = game_state_store.get(self.game.code)
+        self.assertEqual(state.phase, "reveal")
+        self.assertTrue(state.revealed)
+        self.assertIsNotNone(state.question_closed_at)
+
+    def test_close_in_lobby_marks_game_cancelled(self):
+        game = Game.objects.create(
+            code="654321",
+            host=self.host,
+            question_set=self.question_set,
+        )
+
+        response = self.client.post(
+            f"/api/host/games/{game.code}/close", **self.host_headers()
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNotNone(response.json()["cancelled_at"])
+
+    def test_leave_running_marks_participant_abandoned(self):
+        self.start()
+        self.answer_current()
+
+        response = self.client.post(
+            f"/api/guest/games/{self.game.code}/leave",
+            **self.guest_headers(),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.participant.refresh_from_db()
+        self.assertIsNotNone(self.participant.abandoned_at)
+
+        host_state = self.client.get(
+            f"/api/host/games/{self.game.code}", **self.host_headers()
+        )
+        self.assertEqual(host_state.json()["participant_count"], 0)
+
+        blocked = self.answer_current()
+        self.assertEqual(blocked.status_code, 409)
+
+    def test_leaderboard_has_previous_rank_after_next(self):
+        self.start()
+        self.answer_current()
+        self.client.post(
+            f"/api/host/games/{self.game.code}/next", **self.host_headers()
+        )
+
+        response = self.client.get(
+            f"/api/host/games/{self.game.code}/leaderboard",
+            **self.host_headers(),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["items"][0]["previous_rank"], 1)
+        self.assertTrue(response.json()["items"][0]["connected"])
+
 
 class AuthEndpointTests(TestCase):
     def post_json(self, path, payload):
@@ -1329,6 +1485,48 @@ class AuthEndpointTests(TestCase):
         )
 
         self.assertEqual(response.status_code, 401)
+
+    def test_refresh_rotates_token(self):
+        user = User.objects.create_user(
+            username="teacher_user_123",
+            display_name="Teacher User 123",
+            password="Sup3rSecret!2026",
+        )
+        old_token = create_host_token(user)
+
+        response = self.client.post(
+            "/api/auth/refresh", **self.bearer(old_token)
+        )
+
+        self.assertEqual(response.status_code, 200)
+        new_token = response.json()["token"]
+        self.assertNotEqual(new_token, old_token)
+        self.assertEqual(
+            self.client.get("/api/auth/me", **self.bearer(old_token)).status_code,
+            401,
+        )
+        self.assertEqual(
+            self.client.get("/api/auth/me", **self.bearer(new_token)).status_code,
+            200,
+        )
+
+    def test_delete_me_deactivates_and_revokes_tokens(self):
+        user = User.objects.create_user(
+            username="teacher_user_123",
+            display_name="Teacher User 123",
+            password="Sup3rSecret!2026",
+        )
+        token = create_host_token(user)
+
+        response = self.client.delete("/api/auth/me", **self.bearer(token))
+
+        self.assertEqual(response.status_code, 200)
+        user.refresh_from_db()
+        self.assertFalse(user.is_active)
+        self.assertEqual(
+            self.client.get("/api/auth/me", **self.bearer(token)).status_code,
+            401,
+        )
 
 
 PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
