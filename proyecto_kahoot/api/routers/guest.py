@@ -108,9 +108,12 @@ def join_game(request, game_code: str, payload: JoinIn):
     nickname = payload.nickname.strip()
     if not nickname:
         raise HttpError(422, "Nickname cannot be empty")
-    if GameParticipant.objects.filter(
-        game=game, nickname__iexact=nickname
-    ).exists():
+    # SQLite's iexact only folds ASCII, so "LUCÍA" would not match "Lucía".
+    wanted = nickname.casefold()
+    taken = GameParticipant.objects.filter(game=game).values_list(
+        "nickname", flat=True
+    )
+    if any(existing.strip().casefold() == wanted for existing in taken):
         raise HttpError(409, "Nickname is already taken in this game")
 
     participant, token = create_guest(
