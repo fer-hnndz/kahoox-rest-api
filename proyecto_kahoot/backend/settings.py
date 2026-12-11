@@ -180,10 +180,17 @@ STORAGES = {
     },
 }
 
-# Uploaded files (question images). Served under /api/ so the front proxy reaches them.
+# Question images live in the database (restapi.StoredImage) and are served by
+# GET /api/public/images/{key}. MEDIA_* only lets migration 0007 read the files
+# uploaded before that change.
 MEDIA_URL = os.getenv("MEDIA_URL", "/api/media/")
 MEDIA_ROOT = BASE_DIR / "media"
 QUESTION_IMAGE_MAX_BYTES = 5 * 1024 * 1024
+
+# A guest with no activity (REST call or WebSocket ping, sent every 10 s) for
+# this long is shown as disconnected and no longer holds back the early close
+# of a question.
+GUEST_INACTIVE_SECONDS = int(os.getenv("GUEST_INACTIVE_SECONDS", "20"))
 
 
 # Email

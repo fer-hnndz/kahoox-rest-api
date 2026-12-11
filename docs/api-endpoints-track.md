@@ -56,7 +56,7 @@ Actualizado: 2026-12-07
 - [x] **11. `POST /api/host/question-sets/{set_id}/duplicate`** — duplica set y preguntas. **P1**
 - [x] **12. `POST /api/host/question-sets/{set_id}/questions/{question_id}/duplicate`** — duplica pregunta. **P1**
 - [x] **13. `PUT /api/host/question-sets/{set_id}/questions`** — reemplazo masivo atómico. **P1**
-- [x] **14. `POST/DELETE /api/host/question-sets/{set_id}/questions/{question_id}/image`** — subida multipart (campo `image`), PNG/JPG/GIF/WEBP detectado por contenido, máx. 5 MB (413/415). `image_url` en `QuestionOut` y en el detalle público. Storage local en `MEDIA_ROOT`, servido por Django en `/api/media/` también en prod; para alto tráfico usar Nginx/S3. **P2**
+- [x] **14. `POST/DELETE /api/host/question-sets/{set_id}/questions/{question_id}/image`** — subida multipart (campo `image`), PNG/JPG/GIF/WEBP detectado por contenido, máx. 5 MB (413/415). `image_url` en `QuestionOut` y en el detalle público. Los bytes se guardan en la base de datos (`StoredImage`, `bytea` en Postgres) y se sirven en `GET /api/public/images/{key}` (clave aleatoria que cambia con cada subida, caché `immutable`). La migración 0007 pasó a la base las imágenes subidas antes como archivo. **P2**
 - [x] **15. `POST /api/host/question-sets/{set_id}/publish` + `unpublish`** — azúcar sobre `visibility`. **P2**
 - [ ] **16. `GET /api/host/question-sets/{set_id}/stats`** — dashboard de uso/precisión. **P2**
 
@@ -151,7 +151,7 @@ Actualizado: 2026-12-07
 5. #16 stats de set, #28 restart, #30 kick, #32 pausa.
 6. #42 `POST /reconnect` (la reconexión ya funciona con token + snapshot).
 7. #45/#46 SSE (alternativa a WebSocket).
-8. Media: hoy Django sirve `/api/media/`; para producción de alto tráfico usar Nginx/S3.
+8. Imágenes: viven en la base de datos; no hace falta volumen de media ni bucket.
 
 ## Decisiones tomadas
 
@@ -160,5 +160,5 @@ Actualizado: 2026-12-07
 - `previous_rank` se guarda en el estado en memoria antes de abrir la siguiente pregunta.
 - `server_time` y `remaining_ms` se calculan server-side; el front solo aplica offset.
 - `close` marca `cancelled_at`; `finish` marca `finished_at` sin cancelación.
-- La presencia usa `last_seen_at` con ventana de 30 s; `abandoned_at` conserva respuestas.
+- La presencia usa `last_seen_at` con ventana de `GUEST_INACTIVE_SECONDS` (20 s por defecto, dos pings perdidos); `abandoned_at` conserva respuestas. Un jugador inactivo no impide el cierre anticipado de la pregunta.
 - El auto-cierre corre en un hilo del proceso ASGI (single-process).

@@ -1,3 +1,4 @@
+import uuid
 from django.conf import settings
 from django.contrib.auth.models import AbstractUser
 from django.core.validators import MinLengthValidator
@@ -60,6 +61,24 @@ class QuestionSet(TimeStampedModel):
         ordering = ["-created_at"]
 
 
+def new_image_key():
+    return uuid.uuid4().hex
+
+
+class StoredImage(models.Model):
+    """Raw image bytes kept in the database (no file storage or buckets).
+
+    The key is random so the public URL cannot be guessed from an id.
+    """
+
+    key = models.CharField(
+        primary_key=True, max_length=32, default=new_image_key, editable=False
+    )
+    content_type = models.CharField(max_length=32)
+    data = models.BinaryField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
 class Question(TimeStampedModel):
     question_set = models.ForeignKey(
         QuestionSet, on_delete=models.CASCADE, related_name="questions"
@@ -70,7 +89,13 @@ class Question(TimeStampedModel):
         choices=QuestionType.choices, default=QuestionType.SINGLE_CHOICE
     )
     time_limit_seconds = models.PositiveIntegerField(default=20)
-    image = models.FileField(upload_to="questions/", blank=True, default="")
+    image = models.ForeignKey(
+        StoredImage,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+    )
 
     class Meta:
         ordering = ["idx"]

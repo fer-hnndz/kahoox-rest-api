@@ -1,40 +1,41 @@
-import uuid
-
 from django.conf import settings
-from django.core.files.base import ContentFile
 from django.db import transaction
 from ninja.errors import HttpError
 
-from restapi.models import Question
+from restapi.models import StoredImage
 
-# Magic bytes → extension. We sniff the content instead of trusting the
+# Magic bytes -> MIME type. We sniff the content instead of trusting the
 # filename or the client-provided content type.
 _SIGNATURES = (
-    (b"\x89PNG\r\n\x1a\n", "png"),
-    (b"\xff\xd8\xff", "jpg"),
-    (b"GIF87a", "gif"),
-    (b"GIF89a", "gif"),
+    (b"\x89PNG\r\n\x1a\n", "image/png"),
+    (b"\xff\xd8\xff", "image/jpeg"),
+    (b"GIF87a", "image/gif"),
+    (b"GIF89a", "image/gif"),
 )
 
+IMAGE_URL_PREFIX = "/api/public/images/"
 
-def _detect_extension(head):
-    for signature, extension in _SIGNATURES:
+
+def detect_content_type(head):
+    for signature, content_type in _SIGNATURES:
         if head.startswith(signature):
-            return extension
+            return content_type
     if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
-        return "webp"
+        return "image/webp"
     return None
 
 
 def image_url(question):
-    return question.image.url if question.image else None
+    # image_id is the StoredImage key: no extra query and no bytes loaded.
+    return f"{IMAGE_URL_PREFIX}{question.image_id}" if question.image_id else None
 
 
-def _delete_file_on_commit(name):
-    if not name:
-        return
-    storage = Question._meta.get_field("image").storage
-    transaction.on_commit(lambda: storage.delete(name))
+def _replace(question, image):
+    previous = question.image_id
+    question.image = image
+    question.save(update_fields=["image", "updated_at"])
+    if previous:
+        StoredImage.objects.filter(pk=previous).delete()
 
 
 def set_question_image(question, uploaded):
@@ -42,40 +43,36 @@ def set_question_image(question, uploaded):
         raise HttpError(413, "Image is larger than 5 MB")
 
     content = uploaded.read()
-    extension = _detect_extension(content[:12])
-    if extension is None:
+    content_type = detect_content_type(content[:12])
+    if content_type is None:
         raise HttpError(415, "Image must be PNG, JPG, GIF or WEBP")
 
-    previous = question.image.name
-    question.image.save(
-        f"{uuid.uuid4().hex}.{extension}", ContentFile(content), save=True
-    )
-    _delete_file_on_commit(previous)
+    with transaction.atomic():
+        image = StoredImage.objects.create(content_type=content_type, data=content)
+        _replace(question, image)
     return question
 
 
 def remove_question_image(question):
-    previous = question.image.name
-    if not previous:
+    if not question.image_id:
         return question
-    question.image = ""
-    question.save(update_fields=["image", "updated_at"])
-    _delete_file_on_commit(previous)
+    with transaction.atomic():
+        _replace(question, None)
     return question
 
 
 def copy_question_image(source, target):
     """Give `target` its own copy so deleting one never breaks the other."""
-    if not source.image:
+    if not source.image_id:
         return
-    with source.image.open("rb") as handle:
-        content = handle.read()
-    extension = source.image.name.rsplit(".", 1)[-1]
-    target.image.save(
-        f"{uuid.uuid4().hex}.{extension}", ContentFile(content), save=True
+    original = StoredImage.objects.get(pk=source.image_id)
+    target.image = StoredImage.objects.create(
+        content_type=original.content_type, data=original.data
     )
+    target.save(update_fields=["image"])
 
 
-def delete_image_files(names):
-    for name in names:
-        _delete_file_on_commit(name)
+def delete_images(keys):
+    keys = [key for key in keys if key]
+    if keys:
+        StoredImage.objects.filter(pk__in=keys).delete()

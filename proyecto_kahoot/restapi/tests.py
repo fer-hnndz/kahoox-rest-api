@@ -7,7 +7,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import RequestFactory, TestCase, override_settings
 from django.utils import timezone
 
-from api.game_clock import process_expired_questions
+from api.game_clock import process_expired_questions, process_inactive_players
 from api.state import game_state_store
 from restapi.custom_types import GameStatus, QuestionSetVisibility, QuestionType
 from restapi.guest_auth import (
@@ -17,6 +17,7 @@ from restapi.guest_auth import (
 )
 from restapi.host_auth import create_host_token
 from restapi.models import (
+    StoredImage,
     Game,
     GameAnswer,
     GameParticipant,
@@ -1140,6 +1141,39 @@ class LiveGameTests(TestCase):
         self.assertTrue(state["revealed"])
         self.assertIsNotNone(state["question_closed_at"])
 
+    def test_inactive_player_does_not_hold_the_question_open(self):
+        ben, _ = create_guest(self.game, "Ben")
+        self.start()
+        self.answer_as(self.guest_token, self.q1)
+        self.assertEqual(self.host_state()["phase"], "question")
+
+        # Ben stopped pinging, but not long enough yet.
+        ben.last_seen_at = timezone.now() - timedelta(seconds=10)
+        ben.save(update_fields=["last_seen_at"])
+        process_inactive_players()
+        self.assertEqual(self.host_state()["phase"], "question")
+
+        # Past GUEST_INACTIVE_SECONDS he no longer counts.
+        ben.last_seen_at = timezone.now() - timedelta(seconds=25)
+        ben.save(update_fields=["last_seen_at"])
+        process_inactive_players()
+        state = self.host_state()
+        self.assertEqual(state["phase"], "reveal")
+        self.assertFalse(
+            next(r for r in state["leaderboard"] if r["nickname"] == "Ben")[
+                "connected"
+            ]
+        )
+
+    def test_no_answers_never_closes_early(self):
+        ben, _ = create_guest(self.game, "Ben")
+        self.start()
+        for participant in (self.participant, ben):
+            participant.last_seen_at = timezone.now() - timedelta(minutes=5)
+            participant.save(update_fields=["last_seen_at"])
+        process_inactive_players()
+        self.assertEqual(self.host_state()["phase"], "question")
+
     def test_leaving_player_can_complete_the_answers(self):
         _, ben_token = create_guest(self.game, "Ben")
         self.start()
@@ -1740,12 +1774,18 @@ class PersistenceFieldsTests(TestCase):
         uploaded = self.upload(PNG_BYTES)
         self.assertEqual(uploaded.status_code, 200)
         first_url = uploaded.json()["image_url"]
-        self.assertTrue(first_url.startswith("/api/media/questions/"))
-        self.assertTrue(first_url.endswith(".png"))
+        self.assertTrue(first_url.startswith("/api/public/images/"))
         self.question.refresh_from_db()
-        first_name = self.question.image.name
-        storage = self.question.image.storage
-        self.assertTrue(storage.exists(first_name))
+        first_key = self.question.image_id
+        stored = StoredImage.objects.get(pk=first_key)
+        self.assertEqual(bytes(stored.data), PNG_BYTES)
+        self.assertEqual(stored.content_type, "image/png")
+
+        served = self.client.get(first_url)
+        self.assertEqual(served.status_code, 200)
+        self.assertEqual(served["Content-Type"], "image/png")
+        self.assertEqual(served.content, PNG_BYTES)
+        self.assertIn("immutable", served["Cache-Control"])
 
         detail = self.client.get(
             f"/api/host/question-sets/{self.question_set.id}",
@@ -1753,25 +1793,27 @@ class PersistenceFieldsTests(TestCase):
         ).json()
         self.assertEqual(detail["questions"][0]["image_url"], first_url)
 
-        with self.captureOnCommitCallbacks(execute=True):
-            replaced = self.upload(b"GIF89a" + b"\x00" * 32, name="x.png")
-        self.assertTrue(replaced.json()["image_url"].endswith(".gif"))
-        self.assertFalse(storage.exists(first_name))
+        replaced = self.upload(b"GIF89a" + b"\x00" * 32, name="x.png")
+        self.assertNotEqual(replaced.json()["image_url"], first_url)
+        self.assertFalse(StoredImage.objects.filter(pk=first_key).exists())
+        self.assertEqual(self.client.get(first_url).status_code, 404)
+        self.assertEqual(
+            self.client.get(replaced.json()["image_url"])["Content-Type"],
+            "image/gif",
+        )
 
-        self.question.refresh_from_db()
-        second_name = self.question.image.name
-        with self.captureOnCommitCallbacks(execute=True):
-            removed = self.client.delete(self.image_path(), **self.host_headers())
+        removed = self.client.delete(self.image_path(), **self.host_headers())
         self.assertEqual(removed.status_code, 200)
         self.assertIsNone(removed.json()["image_url"])
-        self.assertFalse(storage.exists(second_name))
+        self.assertEqual(StoredImage.objects.count(), 0)
 
     def test_question_image_rejects_non_images_and_large_files(self):
         self.assertEqual(self.upload(b"%PDF-1.7 not an image").status_code, 415)
         with override_settings(QUESTION_IMAGE_MAX_BYTES=10):
             self.assertEqual(self.upload(PNG_BYTES).status_code, 413)
         self.question.refresh_from_db()
-        self.assertFalse(self.question.image)
+        self.assertIsNone(self.question.image_id)
+        self.assertEqual(StoredImage.objects.count(), 0)
 
     def test_question_image_can_change_after_the_set_was_played(self):
         Game.objects.create(
@@ -1789,21 +1831,32 @@ class PersistenceFieldsTests(TestCase):
             **self.host_headers(),
         ).json()
         self.question.refresh_from_db()
-        self.assertTrue(duplicate["image_url"].endswith(".png"))
-        self.assertNotEqual(
-            duplicate["image_url"], self.question.image.url
-        )
+        original_key = self.question.image_id
+        self.assertTrue(duplicate["image_url"].startswith("/api/public/images/"))
+        self.assertNotIn(original_key, duplicate["image_url"])
 
-        storage = self.question.image.storage
-        original_name = self.question.image.name
-        with self.captureOnCommitCallbacks(execute=True):
-            response = self.client.delete(
-                f"/api/host/question-sets/{self.question_set.id}"
-                f"/questions/{duplicate['id']}",
-                **self.host_headers(),
-            )
+        response = self.client.delete(
+            f"/api/host/question-sets/{self.question_set.id}"
+            f"/questions/{duplicate['id']}",
+            **self.host_headers(),
+        )
         self.assertEqual(response.status_code, 204)
-        self.assertTrue(storage.exists(original_name))
+        self.assertTrue(StoredImage.objects.filter(pk=original_key).exists())
+        self.assertEqual(StoredImage.objects.count(), 1)
+
+    def test_deleting_the_set_deletes_its_images(self):
+        self.upload(PNG_BYTES)
+        response = self.client.delete(
+            f"/api/host/question-sets/{self.question_set.id}",
+            **self.host_headers(),
+        )
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(StoredImage.objects.count(), 0)
+
+    def test_unknown_image_key_is_404(self):
+        self.assertEqual(
+            self.client.get("/api/public/images/doesnotexist").status_code, 404
+        )
 
     def test_guest_avatar_color_is_saved_and_listed(self):
         game = Game.objects.create(

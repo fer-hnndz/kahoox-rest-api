@@ -9,7 +9,7 @@ from restapi.custom_types import QuestionType
 from restapi.models import Question, QuestionOption, QuestionSet
 
 from ..schemas import OptionOut
-from .question_images import copy_question_image, delete_image_files, image_url
+from .question_images import copy_question_image, delete_images, image_url
 
 
 def owned_question_set(request, set_id):
@@ -208,7 +208,7 @@ def delete_question(question):
     # Past answers stay (with question = NULL) so game scores remain intact.
     question_set = question.question_set
     with transaction.atomic():
-        delete_image_files([question.image.name])
+        delete_images([question.image_id])
         question.delete()
         remaining_ids = list(
             question_set.questions.values_list("id", flat=True)
@@ -258,8 +258,8 @@ def duplicate_question_set(question_set):
 
 def bulk_replace_questions(question_set, payloads):
     with transaction.atomic():
-        delete_image_files(
-            question_set.questions.exclude(image="").values_list("image", flat=True)
+        delete_images(
+            list(question_set.questions.values_list("image_id", flat=True))
         )
         question_set.questions.all().delete()
         return [

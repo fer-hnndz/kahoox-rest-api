@@ -47,7 +47,7 @@ from ..services import (
     build_leaderboard,
     bulk_replace_questions,
     create_question,
-    delete_image_files,
+    delete_images,
     delete_question,
     duplicate_question,
     duplicate_question_set,
@@ -158,8 +158,8 @@ def delete_question_set(request, set_id: int):
     if question_set.games.exists():
         raise HttpError(409, "Cannot delete a set that has games")
     with transaction.atomic():
-        delete_image_files(
-            question_set.questions.exclude(image="").values_list("image", flat=True)
+        delete_images(
+            list(question_set.questions.values_list("image_id", flat=True))
         )
         question_set.delete()
     return HttpResponse(status=204)

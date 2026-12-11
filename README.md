@@ -99,8 +99,8 @@ sudo systemctl restart caddy
 
 - **Local:** `API_PORT=8000` en `.env.compose` y `.env.caddy`; `DOMAIN=:8080` en `.env.caddy` → `http://localhost:8080/api/docs`.
 - **Producción:** `DOMAIN=kahoox.example.com`, `API_PORT=8000`, `ALLOWED_HOSTS` y `CORS_ALLOWED_ORIGINS` del dominio real.
-- Caddy proxya todo a la API; **WhiteNoise** sirve `/static/` y Django sirve `/api/media/`.
-- `volumes-init` solo ajusta permisos del volumen de media para el usuario no-root `app`.
+- Caddy proxya todo a la API; **WhiteNoise** sirve `/static/`. Las imágenes de las preguntas se guardan en Postgres y se sirven en `/api/public/images/{key}`.
+- El volumen de media solo hace falta para que la migración `0007` copie a la base las imágenes subidas antes como archivo; después se puede quitar. `volumes-init` ajusta sus permisos para el usuario no-root `app`.
 - Si cambiás `API_PORT`, cambialo en `.env.compose` **y** en `.env.caddy`.
 
 ## Tests

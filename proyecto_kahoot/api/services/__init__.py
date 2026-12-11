@@ -11,7 +11,7 @@ from .games import (
     question_stats,
 )
 from .question_images import (
-    delete_image_files,
+    delete_images,
     remove_question_image,
     set_question_image,
 )
@@ -42,7 +42,7 @@ __all__ = [
     "bulk_replace_questions",
     "calculate_result",
     "create_question",
-    "delete_image_files",
+    "delete_images",
     "delete_question",
     "duplicate_question",
     "duplicate_question_set",

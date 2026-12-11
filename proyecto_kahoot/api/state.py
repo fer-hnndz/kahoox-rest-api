@@ -181,6 +181,14 @@ class InMemoryGameStateStore:
             state.question_closed_at = now
             return state
 
+    def open_question_codes(self):
+        with self._lock:
+            return [
+                (code, state.current_question_id)
+                for code, state in self._states.items()
+                if state.phase == "question"
+            ]
+
     def expired_codes(self, now=None):
         now = now or timezone.now()
         with self._lock:

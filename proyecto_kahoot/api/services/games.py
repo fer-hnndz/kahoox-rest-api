@@ -4,6 +4,7 @@ import secrets
 import string
 from datetime import timedelta
 
+from django.conf import settings
 from django.db.models import Avg, Count, Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -11,7 +12,8 @@ from django.utils import timezone
 from restapi.models import Game, GameAnswer, GameParticipant, Question
 
 
-CONNECTED_WINDOW = timedelta(seconds=30)
+def connected_window():
+    return timedelta(seconds=settings.GUEST_INACTIVE_SECONDS)
 
 
 def owned_game(request, game_code):
@@ -75,7 +77,7 @@ def build_leaderboard(game, previous_ranks=None, active_only=False):
                 "answered_count": answered_count,
                 "accuracy": accuracy,
                 "connected": participant.last_seen_at
-                >= now - CONNECTED_WINDOW,
+                >= now - connected_window(),
             }
         )
     return rows
@@ -131,21 +133,23 @@ def question_stats(game, question):
     }
 
 
-def everyone_answered(game, question):
-    """True when every active participant has answered the question."""
+def everyone_answered(game, question, now=None):
+    """True when nobody who is still connected is missing an answer.
+
+    Players inactive for longer than GUEST_INACTIVE_SECONDS do not hold the
+    question open; at least one answer is required.
+    """
+    now = now or timezone.now()
     active = game.participants.filter(abandoned_at__isnull=True)
-    total = active.count()
-    if total == 0:
+    answered_ids = GameAnswer.objects.filter(
+        question=question, participant__in=active
+    ).values("participant")
+    if not answered_ids.exists():
         return False
-    answered = (
-        GameAnswer.objects.filter(
-            question=question, participant__in=active
-        )
-        .values("participant")
-        .distinct()
-        .count()
+    pending_connected = active.exclude(id__in=answered_ids).filter(
+        last_seen_at__gte=now - connected_window()
     )
-    return answered >= total
+    return not pending_connected.exists()
 
 
 def question_result(game, question):

@@ -185,7 +185,7 @@ Todas las filas de leaderboard (eventos y REST) son solo de participantes activo
 
 El host recibe además `answered_count`, `option_counts`, y cada fila del leaderboard con `connected`. El guest recibe `is_answered_current`, `can_answer` y `revealed` en `GET /state`.
 
-El auto-cierre ocurre en el servidor al vencer `deadline` **o en cuanto todos los participantes activos respondieron** (también si el último sin responder abandona): emite `question_closed`, `question_stats` (host), `question_revealed` y `leaderboard_updated`.
+El auto-cierre ocurre en el servidor al vencer `deadline` **o en cuanto todos los participantes conectados respondieron** (también si el último sin responder abandona o lleva más de `GUEST_INACTIVE_SECONDS`, 20 s, sin actividad; hace falta al menos una respuesta): emite `question_closed`, `question_stats` (host), `question_revealed` y `leaderboard_updated`.
 
 ### Puntuación
 
