@@ -116,11 +116,7 @@ def host_game_state(game):
             ).count(),
             "answered_count": 0,
             "option_counts": [],
-            "leaderboard": build_leaderboard(
-                game,
-                previous_ranks=state.previous_ranks,
-                active_only=True,
-            ),
+            "leaderboard": live_leaderboard(game),
         }
     )
     question = _current_question(state)
@@ -155,5 +151,47 @@ def correct_option_ids(question):
     )
 
 
+def live_leaderboard(game):
+    """Active participants with the rank they had before the current question."""
+    state = game_state_store.ensure(game)
+    return build_leaderboard(
+        game,
+        previous_ranks=state.previous_ranks,
+        active_only=True,
+    )
+
+
 def leaderboard_payload(game):
-    return {"leaderboard": build_leaderboard(game)}
+    return {"leaderboard": live_leaderboard(game)}
+
+
+def broadcast_question_end(game, state, question):
+    """Events for a question closed and revealed by the server (time up or
+    everyone answered)."""
+    rows = live_leaderboard(game)
+    broadcast_game(game.code, "question_closed", {"state": state.snapshot()})
+    if question is not None:
+        broadcast_host(game.code, "question_stats", question_stats(game, question))
+        broadcast_game(
+            game.code,
+            "question_revealed",
+            {
+                "state": state.snapshot(),
+                "question_id": question.id,
+                "correct_option_ids": correct_option_ids(question),
+                "leaderboard": rows,
+            },
+        )
+    broadcast_game(game.code, "leaderboard_updated", {"leaderboard": rows})
+
+
+def reveal_if_everyone_answered(game, question):
+    """Close the open question early once every active participant answered."""
+    from .services import everyone_answered
+
+    if not everyone_answered(game, question):
+        return None
+    state = game_state_store.reveal_early(game.code, question.id)
+    if state is not None:
+        broadcast_question_end(game, state, question)
+    return state

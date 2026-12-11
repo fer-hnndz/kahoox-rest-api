@@ -54,7 +54,7 @@ class QuestionSet(TimeStampedModel):
     )
     shuffle_questions = models.BooleanField(default=False)
     shuffle_options = models.BooleanField(default=False)
-    base_points = models.PositiveIntegerField(default=100)
+    base_points = models.PositiveIntegerField(default=1000)
 
     class Meta:
         ordering = ["-created_at"]
@@ -114,7 +114,7 @@ class Game(TimeStampedModel):
     # Frozen when the game starts so later edits to the set don't change it.
     shuffle_questions = models.BooleanField(default=False)
     shuffle_options = models.BooleanField(default=False)
-    base_points = models.PositiveIntegerField(default=100)
+    base_points = models.PositiveIntegerField(default=1000)
     question_order = models.JSONField(default=list)
 
     class Meta:

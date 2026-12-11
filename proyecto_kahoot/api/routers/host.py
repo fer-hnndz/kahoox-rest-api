@@ -19,6 +19,7 @@ from ..realtime import (
     correct_option_ids,
     host_game_state,
     leaderboard_payload,
+    live_leaderboard,
     question_event_payload,
 )
 from ..schemas import (
@@ -336,7 +337,9 @@ def next_question(request, game_code: str):
     if next_index >= len(state.question_order):
         raise HttpError(409, "There are no more questions")
 
-    game_state_store.set_previous_ranks(game.code, build_leaderboard(game))
+    game_state_store.set_previous_ranks(
+        game.code, build_leaderboard(game, active_only=True)
+    )
     state = game_state_store.open_question(game, next_index)
     _broadcast_question_opened(game, state)
     return host_game_state(game)
@@ -355,7 +358,9 @@ def open_question(request, game_code: str, question_id: int):
     if question_id not in state.question_order:
         raise HttpError(404, "Question is not part of this game")
 
-    game_state_store.set_previous_ranks(game.code, build_leaderboard(game))
+    game_state_store.set_previous_ranks(
+        game.code, build_leaderboard(game, active_only=True)
+    )
     state = game_state_store.open_question(
         game, state.question_order.index(question_id)
     )
@@ -410,7 +415,7 @@ def reveal_question(request, game_code: str, question_id: int):
     )
     state = game_state_store.reveal(game.code)
     correct_ids = correct_option_ids(question)
-    rows = build_leaderboard(game)
+    rows = live_leaderboard(game)
 
     broadcast_host(
         game.code,
@@ -509,7 +514,7 @@ def close_game(request, game_code: str):
     game.save(update_fields=["status", "finished_at", "cancelled_at"])
 
     game_state_store.ensure(game)
-    state = game_state_store.finish(game.code)
+    state = game_state_store.finish(game.code, cancelled=True)
     broadcast_game(
         game.code,
         "game_finished",

@@ -30,6 +30,8 @@ class GameStateOut(Schema):
     deadline: datetime | None
     question_closed_at: datetime | None
     revealed: bool
+    cancelled: bool = False
+    base_points: int = 1000
     server_time: datetime
     remaining_ms: int | None
     question_count: int
@@ -92,6 +94,8 @@ class HostGameStateOut(Schema):
     deadline: datetime | None
     question_closed_at: datetime | None
     revealed: bool
+    cancelled: bool = False
+    base_points: int = 1000
     server_time: datetime
     remaining_ms: int | None
     question_count: int

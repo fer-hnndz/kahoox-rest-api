@@ -19,6 +19,8 @@ class GameState:
     deadline: datetime | None = None
     question_closed_at: datetime | None = None
     revealed: bool = False
+    cancelled: bool = False
+    base_points: int = 1000
     previous_ranks: dict[int, int] = field(default_factory=dict)
 
     def snapshot(self):
@@ -44,6 +46,8 @@ class GameState:
                 else None
             ),
             "revealed": self.revealed,
+            "cancelled": self.cancelled,
+            "base_points": self.base_points,
             "question_count": len(self.question_order),
             "server_time": now.isoformat(),
             "remaining_ms": remaining_ms,
@@ -70,7 +74,12 @@ class InMemoryGameStateStore:
             order = list(game.question_order) or list(
                 game.question_set.questions.values_list("id", flat=True)
             )
-            state = GameState(code=game.code, question_order=order)
+            state = GameState(
+                code=game.code,
+                question_order=order,
+                cancelled=game.cancelled_at is not None,
+                base_points=game.base_points,
+            )
 
             if game.status == GameStatus.RUNNING and order:
                 state.phase = "question"
@@ -92,6 +101,7 @@ class InMemoryGameStateStore:
                 code=game.code,
                 phase="question",
                 question_order=list(order),
+                base_points=game.base_points,
                 current_index=0,
                 current_question_id=order[0],
                 question_started_at=timezone.now(),
@@ -151,6 +161,26 @@ class InMemoryGameStateStore:
             state.question_closed_at = now
             return state
 
+    def reveal_early(self, game_code, question_id, now=None):
+        """Close and reveal the open question before its deadline.
+
+        Returns None if that question is no longer open (already closed by
+        the host, the clock or a concurrent answer).
+        """
+        now = now or timezone.now()
+        with self._lock:
+            state = self._states.get(game_code)
+            if (
+                state is None
+                or state.phase != "question"
+                or state.current_question_id != question_id
+            ):
+                return None
+            state.phase = "reveal"
+            state.revealed = True
+            state.question_closed_at = now
+            return state
+
     def expired_codes(self, now=None):
         now = now or timezone.now()
         with self._lock:
@@ -170,11 +200,12 @@ class InMemoryGameStateStore:
                     row["id"]: row["rank"] for row in rows
                 }
 
-    def finish(self, game_code):
+    def finish(self, game_code, cancelled=False):
         with self._lock:
             state = self._states.get(game_code)
             if state is not None:
                 state.phase = "finished"
+                state.cancelled = cancelled
             return state
 
     def delete(self, game_code):

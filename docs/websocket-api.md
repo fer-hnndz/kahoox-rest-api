@@ -171,15 +171,25 @@ El servidor responde `pong` ante `ping`.
   "deadline": "...",
   "question_closed_at": null,
   "revealed": false,
+  "cancelled": false,
+  "base_points": 1000,
   "question_count": 5,
   "server_time": "...",
   "remaining_ms": 14320
 }
 ```
 
-El host recibe además `answered_count`, `option_counts`, y cada fila del leaderboard con `connected` y `previous_rank`. El guest recibe `is_answered_current`, `can_answer` y `revealed` en `GET /state`.
+`cancelled` es `true` cuando el host cerró la sala (`POST /close`) en vez de finalizarla; también se conoce tras reiniciar el servidor. `base_points` es el máximo de puntos por pregunta.
 
-El auto-cierre ocurre en el servidor al vencer `deadline`: emite `question_closed`, `question_stats` (host), `question_revealed` y `leaderboard_updated`.
+Todas las filas de leaderboard (eventos y REST) son solo de participantes activos e incluyen `previous_rank` (el puesto antes de la pregunta actual).
+
+El host recibe además `answered_count`, `option_counts`, y cada fila del leaderboard con `connected`. El guest recibe `is_answered_current`, `can_answer` y `revealed` en `GET /state`.
+
+El auto-cierre ocurre en el servidor al vencer `deadline` **o en cuanto todos los participantes activos respondieron** (también si el último sin responder abandona): emite `question_closed`, `question_stats` (host), `question_revealed` y `leaderboard_updated`.
+
+### Puntuación
+
+Una respuesta correcta da `round(base_points × (1 − 0.5 × t / T))`, donde `t` es el tiempo del servidor desde que se abrió la pregunta y `T` su límite: 1000 al instante y 500 al vencer el tiempo (con `base_points = 1000`, el valor por defecto). Una incorrecta da 0. La racha se cuenta pero no suma puntos.
 
 ## Flujo recomendado del cliente
 

@@ -211,6 +211,10 @@ class ApiTests(TestCase):
         self.assertEqual(joined.status_code, 200)
         token = joined.json()["token"]
         headers = {"HTTP_AUTHORIZATION": f"Bearer {token}"}
+        # A second player keeps the question open after the first answer.
+        self.post_json(
+            "/api/guest/games/ABC123/join", {"nickname": "guest two"}
+        )
 
         game.status = GameStatus.RUNNING
         game.started_at = timezone.now()
@@ -256,7 +260,9 @@ class ApiTests(TestCase):
             repeated.json()["points_awarded"],
             answered.json()["points_awarded"],
         )
-        self.assertEqual(game.participants.get().answers.count(), 1)
+        self.assertEqual(
+            game.participants.get(nickname="guest one").answers.count(), 1
+        )
 
     def test_guest_token_cannot_be_used_in_another_game(self):
         question_set = QuestionSet.objects.create(
@@ -1010,6 +1016,7 @@ class LiveGameTests(TestCase):
         self.game = Game.objects.create(
             code="123456", host=self.host, question_set=self.question_set
         )
+        game_state_store.delete(self.game.code)
         self.participant, self.guest_token = create_guest(
             self.game, "Ana"
         )
@@ -1101,6 +1108,114 @@ class LiveGameTests(TestCase):
             f"/api/host/games/{self.game.code}", **self.host_headers()
         )
         self.assertEqual(host_state.json()["phase"], "finished")
+
+    def answer_as(self, token, question, correct=True):
+        option = question.options.get(is_correct=correct)
+        return self.client.post(
+            f"/api/guest/games/{self.game.code}/answers",
+            data=json.dumps(
+                {"question_id": question.id, "option_ids": [option.id]}
+            ),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {token}",
+        )
+
+    def host_state(self):
+        return self.client.get(
+            f"/api/host/games/{self.game.code}", **self.host_headers()
+        ).json()
+
+    def test_question_is_revealed_when_everyone_answered(self):
+        _, ben_token = create_guest(self.game, "Ben")
+        self.start()
+
+        self.assertEqual(self.answer_as(self.guest_token, self.q1).status_code, 200)
+        self.assertEqual(self.host_state()["phase"], "question")
+
+        self.assertEqual(
+            self.answer_as(ben_token, self.q1, correct=False).status_code, 200
+        )
+        state = self.host_state()
+        self.assertEqual(state["phase"], "reveal")
+        self.assertTrue(state["revealed"])
+        self.assertIsNotNone(state["question_closed_at"])
+
+    def test_leaving_player_can_complete_the_answers(self):
+        _, ben_token = create_guest(self.game, "Ben")
+        self.start()
+        self.answer_as(self.guest_token, self.q1)
+        self.assertEqual(self.host_state()["phase"], "question")
+
+        left = self.client.post(
+            f"/api/guest/games/{self.game.code}/leave",
+            HTTP_AUTHORIZATION=f"Bearer {ben_token}",
+        )
+        self.assertEqual(left.status_code, 200)
+        self.assertEqual(self.host_state()["phase"], "reveal")
+
+    def test_points_go_from_base_points_down_to_half(self):
+        from api.services import calculate_result
+
+        self.game.base_points = 1000
+        options = list(self.q1.options.all())
+        correct = {o.id for o in options if o.is_correct}
+        limit_ms = self.q1.time_limit_seconds * 1000
+
+        def points(elapsed_ms):
+            return calculate_result(
+                options, correct, self.game, self.q1, elapsed_ms, 3
+            )[1]
+
+        self.assertEqual(points(0), 1000)
+        self.assertEqual(points(limit_ms // 2), 750)
+        self.assertEqual(points(limit_ms), 500)
+        self.assertEqual(points(limit_ms * 3), 500)
+        wrong = {o.id for o in options if not o.is_correct}
+        self.assertEqual(
+            calculate_result(options, wrong, self.game, self.q1, 0, 3)[1], 0
+        )
+
+    def test_new_games_give_up_to_1000_points(self):
+        self.assertEqual(self.question_set.base_points, 1000)
+        self.assertEqual(self.host_state()["base_points"], 1000)
+
+    def test_state_says_when_the_room_was_cancelled(self):
+        self.start()
+        self.assertFalse(self.host_state()["cancelled"])
+        closed = self.client.post(
+            f"/api/host/games/{self.game.code}/close", **self.host_headers()
+        )
+        self.assertEqual(closed.status_code, 200)
+        state = self.host_state()
+        self.assertEqual(state["phase"], "finished")
+        self.assertTrue(state["cancelled"])
+
+        # Rebuilt from the database (e.g. after a restart) it is still known.
+        game_state_store.delete(self.game.code)
+        self.assertTrue(self.host_state()["cancelled"])
+
+    def test_finished_game_is_not_cancelled(self):
+        self.start()
+        self.client.post(
+            f"/api/host/games/{self.game.code}/finish", **self.host_headers()
+        )
+        self.assertFalse(self.host_state()["cancelled"])
+
+    def test_leaderboard_event_rows_skip_players_who_left(self):
+        from api.realtime import live_leaderboard
+
+        ben, ben_token = create_guest(self.game, "Ben")
+        self.start()
+        self.answer_as(ben_token, self.q1)
+        ben.refresh_from_db()
+        ben.abandoned_at = timezone.now()
+        ben.save(update_fields=["abandoned_at"])
+        self.client.post(
+            f"/api/host/games/{self.game.code}/next", **self.host_headers()
+        )
+        rows = live_leaderboard(self.game)
+        self.assertEqual([r["nickname"] for r in rows], ["Ana"])
+        self.assertEqual(rows[0]["previous_rank"], 1)
 
     def test_guest_current_question_hides_correctness(self):
         self.start()

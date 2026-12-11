@@ -131,6 +131,23 @@ def question_stats(game, question):
     }
 
 
+def everyone_answered(game, question):
+    """True when every active participant has answered the question."""
+    active = game.participants.filter(abandoned_at__isnull=True)
+    total = active.count()
+    if total == 0:
+        return False
+    answered = (
+        GameAnswer.objects.filter(
+            question=question, participant__in=active
+        )
+        .values("participant")
+        .distinct()
+        .count()
+    )
+    return answered >= total
+
+
 def question_result(game, question):
     answers = GameAnswer.objects.filter(
         participant__game=game, question=question

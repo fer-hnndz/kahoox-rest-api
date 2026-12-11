@@ -38,14 +38,10 @@ def calculate_result(options, selected_ids, game, question, server_elapsed_ms, s
 
     if is_correct:
         streak_after = streak + 1
-        speed_ratio = max(
-            0.0, 1 - server_elapsed_ms / (question.time_limit_seconds * 1000)
-        )
-        points = (
-            game.base_points
-            + int(game.base_points * 0.5 * speed_ratio)
-            + min(streak_after - 1, 5) * 50
-        )
+        # Full base_points for an instant answer, half at the deadline.
+        limit_ms = max(1, question.time_limit_seconds * 1000)
+        elapsed_ratio = min(1.0, max(0.0, server_elapsed_ms / limit_ms))
+        points = round(game.base_points * (1 - 0.5 * elapsed_ratio))
     else:
         streak_after = 0
         points = 0

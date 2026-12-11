@@ -12,7 +12,7 @@ class QuestionSetIn(Schema):
     visibility: int = Field(default=int(QuestionSetVisibility.DRAFT), ge=0, le=2)
     shuffle_questions: bool = False
     shuffle_options: bool = False
-    base_points: int = Field(default=100, ge=1)
+    base_points: int = Field(default=1000, ge=1)
 
 
 class QuestionSetUpdateIn(Schema):

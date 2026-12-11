@@ -12,6 +12,8 @@ from ..realtime import (
     broadcast_game,
     broadcast_host,
     guest_question_payload,
+    leaderboard_payload,
+    reveal_if_everyone_answered,
 )
 from ..schemas import (
     AnswerIn,
@@ -202,11 +204,12 @@ def submit_answer(request, game_code: str, payload: AnswerIn):
         "question_stats",
         question_stats(game, question),
     )
-    broadcast_game(
-        game.code,
-        "leaderboard_updated",
-        {"leaderboard": build_leaderboard(game)},
-    )
+    if reveal_if_everyone_answered(game, question) is None:
+        broadcast_game(
+            game.code,
+            "leaderboard_updated",
+            leaderboard_payload(game),
+        )
 
     return {
         "is_correct": is_correct,
@@ -347,6 +350,12 @@ def leave_game(request, game_code: str):
             ).count(),
         },
     )
+    # Whoever is left may now have all answered the open question.
+    state = game_state_store.get(game.code)
+    if state is not None and state.phase == "question":
+        question = Question.objects.filter(pk=state.current_question_id).first()
+        if question is not None:
+            reveal_if_everyone_answered(game, question)
     return {"ok": True}
 
 

@@ -7,12 +7,7 @@ from django.utils import timezone
 from restapi.custom_types import GameStatus
 from restapi.models import Game, Question
 
-from .realtime import (
-    broadcast_game,
-    broadcast_host,
-    correct_option_ids,
-)
-from .services import build_leaderboard, question_stats
+from .realtime import broadcast_question_end
 from .state import game_state_store
 
 
@@ -35,38 +30,7 @@ def process_expired_questions(now=None):
             .prefetch_related("options")
             .first()
         )
-        rows = build_leaderboard(
-            game,
-            previous_ranks=state.previous_ranks,
-            active_only=True,
-        )
-
-        broadcast_game(
-            game_code,
-            "question_closed",
-            {"state": state.snapshot()},
-        )
-        if question is not None:
-            broadcast_host(
-                game_code,
-                "question_stats",
-                question_stats(game, question),
-            )
-            broadcast_game(
-                game_code,
-                "question_revealed",
-                {
-                    "state": state.snapshot(),
-                    "question_id": question.id,
-                    "correct_option_ids": correct_option_ids(question),
-                    "leaderboard": rows,
-                },
-            )
-        broadcast_game(
-            game_code,
-            "leaderboard_updated",
-            {"leaderboard": rows},
-        )
+        broadcast_question_end(game, state, question)
 
 
 _clock_lock = Lock()
